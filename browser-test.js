@@ -14,9 +14,12 @@ async function runAllSuites() {
   console.log("===============================================================");
   const startTime = Date.now();
 
-  const browser = await chromium.launch({
-    headless: true
-  });
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true });
+  } catch (_) {
+    browser = await chromium.launch({ channel: "chrome", headless: true });
+  }
 
   const results = [];
 

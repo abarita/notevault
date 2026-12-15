@@ -1,4 +1,4 @@
-var CACHE_NAME="notevault-v3-live";
+var CACHE_NAME="notevault-v3.2-e2ee-relay";
 var CACHE_URLS=[
   "./",
   "./index.html",

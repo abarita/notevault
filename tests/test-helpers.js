@@ -79,7 +79,7 @@ async function createNote(page, content = "", format = "auto") {
  * Creates a root folder
  */
 async function createFolder(page, folderName) {
-  await page.click("button[title='New folder']");
+  await page.click("button[title^='New root folder']");
   await page.waitForSelector("#modalPromptInput", { state: "visible", timeout: 3000 });
   await page.fill("#modalPromptInput", folderName);
   await page.click("#modalConfirmBtn");

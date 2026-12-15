@@ -12,11 +12,12 @@ async function runSuite2(browser) {
 
   // === TEST 2.1: Create Note via + New Button & Auto-titling ===
   console.log("\n  [Test 2.1] Create Note & Auto-titling");
+  const initialNotes = await page.$$("[data-note]");
   await page.click("button:has-text('+ New')");
   await page.waitForTimeout(300);
 
   let notes = await page.$$("[data-note]");
-  runner.assertEq(notes.length, 1, "One note created in sidebar");
+  runner.assertEq(notes.length, initialNotes.length + 1, "One note created in sidebar");
 
   await page.fill("#editor", "# Engineering Specs\nSystem architecture details.");
   await page.waitForTimeout(700); // allow debounced save
@@ -49,7 +50,7 @@ async function runSuite2(browser) {
   // === TEST 2.3: Nested Folders 3 Levels Deep ===
   console.log("\n  [Test 2.3] Nested Folders 3 Levels Deep");
   // 1. Create Root Folder "Project A"
-  await page.click("button[title='New folder']");
+  await page.click("button[title^='New root folder']");
   await page.waitForSelector("#modalPromptInput", { state: "visible", timeout: 3000 });
   await page.fill("#modalPromptInput", "Project Alpha");
   await page.click("#modalConfirmBtn");

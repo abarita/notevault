@@ -131,7 +131,7 @@ async function runSuite1(browser) {
 
     // Attempt incorrect passphrase
     await page.fill("#unlockPassphrase", "wrong-passphrase-attempt");
-    await page.click("button:has-text('Unlock')");
+    await page.click(".modal button:has-text('Unlock')");
     await page.waitForTimeout(400);
 
     const unlockError = await page.$eval("#unlockError", el => el.textContent);
@@ -139,7 +139,7 @@ async function runSuite1(browser) {
 
     // Attempt correct passphrase
     await page.fill("#unlockPassphrase", "vault-lock-test-passphrase");
-    await page.click("button:has-text('Unlock')");
+    await page.click(".modal button:has-text('Unlock')");
     await page.waitForTimeout(800);
 
     const unlockedNotes = await page.$$("[data-note]");
@@ -219,14 +219,14 @@ async function runSuite1(browser) {
 
     // Old passphrase should now fail
     await page.fill("#unlockPassphrase", initialPassphrase);
-    await page.click("button:has-text('Unlock')");
+    await page.click(".modal button:has-text('Unlock')");
     await page.waitForTimeout(400);
     const oldPassError = await page.$eval("#unlockError", el => el.textContent);
     runner.assert(oldPassError.includes("Incorrect passphrase"), "Old passphrase is now invalid");
 
     // New passphrase succeeds
     await page.fill("#unlockPassphrase", "brand-new-passphrase-999");
-    await page.click("button:has-text('Unlock')");
+    await page.click(".modal button:has-text('Unlock')");
     await page.waitForTimeout(800);
     const unlockedAgain = await page.$("[data-note]");
     runner.assert(!!unlockedAgain, "Vault unlocks with the newly set passphrase");
@@ -297,7 +297,7 @@ async function runSuite1(browser) {
     await page.waitForTimeout(500);
 
     await page.fill("#unlockPassphrase", "new-strong-password-111");
-    await page.click("button:has-text('Unlock')");
+    await page.click(".modal button:has-text('Unlock')");
     await page.waitForTimeout(800);
 
     const unlockedSettings = await page.$eval("#stats", el => el.textContent);
@@ -311,10 +311,10 @@ async function runSuite1(browser) {
     console.log("\n  [Test 1.14] QR Code Mobile Pairing Modal & Setup Options");
     const { context, page } = await setupPage(browser);
 
-    // 1. Verify Setup screen has QR scan and 12 words buttons
-    const scanQrBtnVisible = await page.$eval("button:has-text('Scan QR to Pair')", el => el !== null);
+    // 1. Verify Setup screen has QR / Code Pair and 12 words buttons
+    const scanQrBtnVisible = await page.$eval("button:has-text('Pair (QR / Code)')", el => el !== null);
     const restoreWordsBtnVisible = await page.$eval("button:has-text('12 Words')", el => el !== null);
-    runner.assert(scanQrBtnVisible, "Setup screen displays '📷 Scan QR to Pair' button");
+    runner.assert(scanQrBtnVisible, "Setup screen displays '🔗 Pair (QR / Code)' button");
     runner.assert(restoreWordsBtnVisible, "Setup screen displays '🔄 12 Words' restore button");
 
     // 2. Complete setup and open QR Pairing Modal
@@ -325,7 +325,7 @@ async function runSuite1(browser) {
     const qrSvgExists = await page.$eval("#modalContainer svg", el => el !== null);
     const qrModalTitle = await page.$eval("#modalContainer h2", el => el.textContent);
     runner.assert(qrSvgExists, "Pairing QR Code SVG generated and rendered in modal");
-    runner.assert(qrModalTitle.includes("Pair Mobile Device"), "Pair Mobile Device modal is displayed");
+    runner.assert(qrModalTitle.includes("Pair Another Device"), "Pair Another Device modal is displayed");
 
     await context.close();
   }

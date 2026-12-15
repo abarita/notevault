@@ -624,7 +624,10 @@ function onFormatChange(){updatePreview();if(currentNoteId)scheduleSave();}
 function scheduleSave(){clearTimeout(saveTimer);saveTimer=setTimeout(saveCurrentNote,500);scheduleAutoSync();}
 
 // === MODAL DIALOG UTILITIES (IN-APP DIALOGS) ===
-function closeModal(){document.getElementById("modalContainer").innerHTML="";}
+function closeModal(){
+  if(typeof stopQrScanner==="function")stopQrScanner();
+  document.getElementById("modalContainer").innerHTML="";
+}
 
 function showPromptModal(options){
   var modal=document.getElementById("modalContainer");
@@ -1287,7 +1290,7 @@ async function showSetup(){var modal=document.getElementById("modalContainer");
     '<div id=setupError style="color:var(--danger);font-size:13px;margin-bottom:10px;display:none;"></div>'+
     '<div class=modal-actions style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;flex-wrap:wrap;gap:8px;">'+
     '<div style="display:flex;gap:6px;flex-wrap:wrap;">'+
-    '<button class="btn btn-ghost" onclick="showQrScannerModal()" style="color:var(--accent);font-size:12px;padding:7px 11px;">📷 Scan QR to Pair</button>'+
+    '<button class="btn btn-ghost" onclick="showQrScannerModal()" style="color:var(--accent);font-size:12px;padding:7px 11px;">🔗 Pair (QR / Code)</button>'+
     '<button class="btn btn-ghost" onclick="showRestoreExistingVault()" style="color:var(--text2);font-size:12px;padding:7px 11px;">🔄 12 Words</button>'+
     '</div>'+
     '<div style="display:flex;gap:6px;">'+
@@ -1314,7 +1317,7 @@ async function showRestoreExistingVault(){var modal=document.getElementById("mod
     '</div>'+
     '<div id=restoreError style="color:var(--danger);font-size:13px;margin-bottom:10px;display:none;"></div>'+
     '<div class=modal-actions style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;flex-wrap:wrap;gap:8px;">'+
-    '<button class="btn btn-ghost" onclick="showQrScannerModal()" style="color:var(--accent);font-size:12px;padding:7px 11px;">📷 Scan QR Code</button>'+
+    '<button class="btn btn-ghost" onclick="showQrScannerModal()" style="color:var(--accent);font-size:12px;padding:7px 11px;">🔗 Pair (QR / Code)</button>'+
     '<div style="display:flex;gap:6px;">'+
     '<button class="btn btn-ghost" onclick="showSetup()">Back</button>'+
     '<button class=btn id=restoreSubmitBtn onclick="doRestoreExistingVault()" style="padding:7px 20px;font-weight:600;">Restore Vault</button>'+
@@ -1430,7 +1433,7 @@ function showRecoveryWords(words){var modal=document.getElementById("modalContai
     '<div class=recovery-words>'+words.map(function(w,i){return'<div class=recovery-word><span class=index>'+(i+1)+'</span>'+w+'</div>';}).join("")+'</div>'+
     '<p style="font-size:12px;color:var(--text3);">Warning: If you lose both your passphrase and recovery key, your data cannot be recovered.</p>'+
     '<div class=modal-actions style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">'+
-    '<button class="btn btn-ghost" onclick="showPairDeviceModal()" style="font-size:12px;">📱 Pair Phone (QR)</button>'+
+    '<button class="btn btn-ghost" onclick="showPairDeviceModal()" style="font-size:12px;">🔗 Pair Another Device</button>'+
     '<button class=btn id=confirmRecoveryBtn onclick="verifyRecoveryWords()">I\'ve written them down</button>'+
     '</div></div></div>';}
 
@@ -1494,7 +1497,7 @@ async function showUnlock(){var modal=document.getElementById("modalContainer");
     '<div style="margin-top:14px;display:flex;flex-direction:column;gap:10px;">'+
     '<button class="btn" onclick="doUnlock()" style="width:100%;padding:10px;font-size:14px;font-weight:600;justify-content:center;">Unlock</button>'+
     '<div style="display:flex;gap:8px;align-items:center;">'+
-    '<button class="btn btn-ghost" onclick="showQrScannerModal()" style="color:var(--accent);font-size:12px;padding:7px 10px;flex:1;justify-content:center;">📷 Scan QR to Pair</button>'+
+    '<button class="btn btn-ghost" onclick="showQrScannerModal()" style="color:var(--accent);font-size:12px;padding:7px 10px;flex:1;justify-content:center;">🔗 Pair (QR / Code)</button>'+
     '<button class="btn btn-ghost" onclick="showRecovery()" style="font-size:12px;padding:7px 10px;flex:1;justify-content:center;">Forgot passphrase?</button>'+
     '</div>'+
     '</div>'+
@@ -1559,7 +1562,7 @@ async function showRecovery(){var modal=document.getElementById("modalContainer"
     '<textarea id=recoveryInput rows=4 placeholder="Enter all 12 words separated by spaces" onkeydown="if(event.key===\'Enter\'&&!event.shiftKey){event.preventDefault();doRecovery()}"></textarea>'+
     '<div id=recoveryError style="color:var(--danger);font-size:13px;margin-bottom:8px;display:none;"></div>'+
     '<div class=modal-actions style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">'+
-    '<button class="btn btn-ghost" onclick="showQrScannerModal()" style="color:var(--accent);font-size:12px;">📷 Scan QR Code</button>'+
+    '<button class="btn btn-ghost" onclick="showQrScannerModal()" style="color:var(--accent);font-size:12px;">🔗 Pair (QR / Code)</button>'+
     '<div style="display:flex;gap:6px;">'+
     '<button class="btn btn-ghost" onclick="showUnlock()">Back</button>'+
     '<button class=btn onclick="doRecovery()">Recover</button>'+
@@ -1990,6 +1993,260 @@ function updateSyncIndicator(){var dot=document.querySelector("#syncIndicator .s
 var qrScannerStream=null;
 var qrScannerAnimId=null;
 var qrScannedPayload=null;
+var qrScannedSas=null;
+var activePairState=null;
+var activeReverseSession=null;
+var reversePairEventSource=null;
+var reversePairPollTimer=null;
+var reversePairCountdownTimer=null;
+var reverseRelayConfirmTarget=null;
+var NTFY_RELAY_BASE="https://ntfy.sh";
+
+function bytesToB64Url(bytes){
+  var bin="";
+  for(var i=0;i<bytes.length;i++)bin+=String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+}
+
+function b64UrlToBytes(str){
+  var b64=String(str||"").replace(/-/g,"+").replace(/_/g,"/");
+  while(b64.length%4)b64+="=";
+  var bin=atob(b64);
+  var out=new Uint8Array(bin.length);
+  for(var i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);
+  return out;
+}
+
+async function deriveRelayAesAndSas(localPrivateKey, peerPkB64, roomId){
+  var peerRaw=b64UrlToBytes(peerPkB64);
+  var peerPubKey=await crypto.subtle.importKey(
+    "raw", peerRaw, {name:"ECDH", namedCurve:"P-256"}, false, []
+  );
+  var sharedBits=await crypto.subtle.deriveBits(
+    {name:"ECDH", public:peerPubKey}, localPrivateKey, 256
+  );
+  var hkdfBase=await crypto.subtle.importKey(
+    "raw", sharedBits, "HKDF", false, ["deriveKey","deriveBits"]
+  );
+  var enc=new TextEncoder();
+  var salt=enc.encode(roomId);
+  var aesKey=await crypto.subtle.deriveKey(
+    {name:"HKDF", hash:"SHA-256", salt:salt, info:enc.encode("notevault-e2ee-aes-v2")},
+    hkdfBase,
+    {name:"AES-GCM", length:256},
+    false,
+    ["encrypt","decrypt"]
+  );
+  var sasBits=await crypto.subtle.deriveBits(
+    {name:"HKDF", hash:"SHA-256", salt:salt, info:enc.encode("notevault-e2ee-sas-v2")},
+    hkdfBase,
+    16
+  );
+  var sasArr=new Uint8Array(sasBits);
+  var sasNum=((sasArr[0]<<8)|sasArr[1])%10000;
+  var sasCode=String(sasNum).padStart(4,"0");
+  return {aesKey:aesKey, sasCode:sasCode};
+}
+
+async function generateEphemeralRelaySession(){
+  var roomBytes=new Uint8Array(18);
+  crypto.getRandomValues(roomBytes);
+  var roomHex=Array.from(roomBytes).map(function(b){return b.toString(16).padStart(2,"0");}).join("");
+  var roomId="nvpair-"+roomHex;
+  var kp=await crypto.subtle.generateKey(
+    {name:"ECDH", namedCurve:"P-256"}, false, ["deriveBits"]
+  );
+  var rawPub=new Uint8Array(await crypto.subtle.exportKey("raw", kp.publicKey));
+  return {
+    roomId:roomId,
+    keyPair:kp,
+    pkB64:bytesToB64Url(rawPub),
+    expiresAt:Date.now()+120000
+  };
+}
+
+async function encryptRelayEnvelope(pcPkB64, roomId, payloadObj){
+  var phoneKp=await crypto.subtle.generateKey(
+    {name:"ECDH", namedCurve:"P-256"}, false, ["deriveBits"]
+  );
+  var phoneRaw=new Uint8Array(await crypto.subtle.exportKey("raw", phoneKp.publicKey));
+  var phonePkB64=bytesToB64Url(phoneRaw);
+  var derived=await deriveRelayAesAndSas(phoneKp.privateKey, pcPkB64, roomId);
+  var iv=crypto.getRandomValues(new Uint8Array(12));
+  var enc=new TextEncoder();
+  var aad=enc.encode(roomId+"|"+phonePkB64);
+  var ptBytes=enc.encode(JSON.stringify(payloadObj));
+  var ctBuf=await crypto.subtle.encrypt(
+    {name:"AES-GCM", iv:iv, additionalData:aad},
+    derived.aesKey,
+    ptBytes
+  );
+  return {
+    envelope:{
+      v:2,
+      pk:phonePkB64,
+      iv:bytesToB64Url(iv),
+      ct:bytesToB64Url(new Uint8Array(ctBuf))
+    },
+    sasCode:derived.sasCode
+  };
+}
+
+async function decryptRelayEnvelope(session, envelope){
+  if(!session||!envelope||envelope.v!==2||!envelope.pk||!envelope.iv||!envelope.ct){
+    throw new Error("Malformed relay envelope");
+  }
+  var derived=await deriveRelayAesAndSas(session.keyPair.privateKey, envelope.pk, session.roomId);
+  var iv=b64UrlToBytes(envelope.iv);
+  var ct=b64UrlToBytes(envelope.ct);
+  var enc=new TextEncoder();
+  var aad=enc.encode(session.roomId+"|"+envelope.pk);
+  var ptBuf=await crypto.subtle.decrypt(
+    {name:"AES-GCM", iv:iv, additionalData:aad},
+    derived.aesKey,
+    ct
+  );
+  var jsonStr=new TextDecoder().decode(ptBuf);
+  var data=JSON.parse(jsonStr);
+  if(!data||data.nv!==1||!Array.isArray(data.w)||data.w.length!==12){
+    throw new Error("Invalid decrypted NoteVault payload");
+  }
+  return {payload:data, sasCode:derived.sasCode};
+}
+
+function stopReversePairingSession(){
+  if(reversePairEventSource){
+    try{reversePairEventSource.close();}catch(_){}
+    reversePairEventSource=null;
+  }
+  if(reversePairPollTimer){
+    clearInterval(reversePairPollTimer);
+    reversePairPollTimer=null;
+  }
+  if(reversePairCountdownTimer){
+    clearInterval(reversePairCountdownTimer);
+    reversePairCountdownTimer=null;
+  }
+  activeReverseSession=null;
+}
+
+function encodePairingCode(payload){
+  var jsonStr=JSON.stringify(payload);
+  var b64=btoa(unescape(encodeURIComponent(jsonStr)));
+  return "nv1:"+b64;
+}
+
+function decodePairingCode(rawStr){
+  var trimmed=String(rawStr||"").trim();
+  if(!trimmed)throw new Error("Empty pairing input");
+  if(trimmed.indexOf("nv1:")===0){
+    var b64=trimmed.slice(4).replace(/\s+/g,"");
+    trimmed=decodeURIComponent(escape(atob(b64)));
+  }else if(trimmed.indexOf("nv2:")===0){
+    var b642=trimmed.slice(4).replace(/\s+/g,"");
+    trimmed=decodeURIComponent(escape(atob(b642)));
+  }
+  var data=JSON.parse(trimmed);
+  if(data&&data.nv===2&&typeof data.ch==="string"&&typeof data.pk==="string"){
+    return data;
+  }
+  if(!data||data.nv!==1||!Array.isArray(data.w)||data.w.length!==12){
+    throw new Error("Invalid NoteVault pairing format");
+  }
+  return data;
+}
+
+function updatePairDeviceModalContent(){
+  if(!activePairState)return;
+  var includeCloudEl=document.getElementById("pairIncludeCloudCheck");
+  var includeCloud=includeCloudEl?includeCloudEl.checked:false;
+  var payload={
+    nv:1,
+    w:activePairState.words,
+    s:activePairState.salt
+  };
+  if(includeCloud&&activePairState.token){
+    payload.t=activePairState.token;
+    payload.g=activePairState.gistId||"";
+  }
+
+  var codeStr=encodePairingCode(payload);
+  activePairState.lastPayload=payload;
+  activePairState.lastCode=codeStr;
+
+  var qrBox=document.getElementById("pairQrBox");
+  if(qrBox){
+    var qr=qrcode(0,'M');
+    qr.addData(JSON.stringify(payload));
+    qr.make();
+    qrBox.innerHTML=qr.createSvgTag(5,10);
+  }
+  var codeArea=document.getElementById("pairCodeOutput");
+  if(codeArea)codeArea.value=codeStr;
+
+  var cloudRow=document.getElementById("pairCloudStatusRow");
+  if(cloudRow){
+    cloudRow.innerHTML=(payload.t
+      ?'✓ <strong>GitHub Cloud Sync</strong>: Included (PC can pull synced notes)'
+      :'○ <strong>GitHub Cloud Sync</strong>: Excluded (Initializes encryption keys only — no notes synced over)');
+  }
+}
+
+function copyPairingCode(){
+  if(!activePairState||!activePairState.lastCode)return;
+  var code=activePairState.lastCode;
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(code).then(function(){
+      showToast("Pairing code copied! Paste it on your PC or send to yourself.");
+    }).catch(function(){
+      fallbackCopyText(code);
+    });
+  }else{
+    fallbackCopyText(code);
+  }
+}
+
+function fallbackCopyText(text){
+  var el=document.getElementById("pairCodeOutput");
+  if(el){
+    el.focus();
+    el.select();
+    try{document.execCommand("copy");showToast("Pairing code copied!");return;}catch(_){}
+  }
+  showToast("Select and copy the pairing code below",true);
+}
+
+function downloadPairingQrPng(){
+  if(!activePairState||!activePairState.lastPayload)return;
+  try{
+    var qr=qrcode(0,'M');
+    qr.addData(JSON.stringify(activePairState.lastPayload));
+    qr.make();
+    var count=qr.getModuleCount();
+    var cell=8;
+    var margin=24;
+    var size=count*cell+margin*2;
+    var canvas=document.createElement("canvas");
+    canvas.width=size;
+    canvas.height=size;
+    var ctx=canvas.getContext("2d");
+    ctx.fillStyle="#ffffff";
+    ctx.fillRect(0,0,size,size);
+    ctx.fillStyle="#000000";
+    for(var r=0;r<count;r++){
+      for(var c=0;c<count;c++){
+        if(qr.isDark(r,c))ctx.fillRect(margin+c*cell,margin+r*cell,cell,cell);
+      }
+    }
+    var a=document.createElement("a");
+    a.href=canvas.toDataURL("image/png");
+    a.download="notevault-pairing-qr.png";
+    a.click();
+    showToast("QR image saved!");
+  }catch(e){
+    showToast("Could not export PNG: "+e.message,true);
+  }
+}
 
 async function showPairDeviceModal(){
   if(isLocked||!passphraseKey||!recoveryKey){
@@ -2010,9 +2267,9 @@ async function showPairDeviceModal(){
   if(!words||!Array.isArray(words)||words.length!==12){
     showPromptModal({
       title:"Confirm Recovery Words",
-      message:"To generate a pairing QR code, please enter your 12 recovery words:",
+      message:"To generate a pairing QR code or key, please enter your 12 recovery words:",
       placeholder:"12 words separated by spaces",
-      confirmText:"Generate QR",
+      confirmText:"Generate Pairing Code",
       onConfirm:async function(input){
         var arr=(input||"").trim().split(/\s+/);
         if(arr.length!==12){
@@ -2030,101 +2287,259 @@ async function showPairDeviceModal(){
   var s=await dbGet("settings","recovery_salt");
   var recoverySalt=(s&&s.value)?s.value:"notevault-recovery";
 
-  var payload={
-    nv:1,
-    w:words.map(function(w){return String(w).toLowerCase().trim();}),
-    s:recoverySalt,
-    t:githubToken||"",
-    g:gistId||""
+  activePairState={
+    words:words.map(function(w){return String(w).toLowerCase().trim();}),
+    salt:recoverySalt,
+    token:githubToken||"",
+    gistId:gistId||"",
+    lastPayload:null,
+    lastCode:""
   };
-
-  var qr=qrcode(0,'M');
-  qr.addData(JSON.stringify(payload));
-  qr.make();
-  var svgTag=qr.createSvgTag(5,10);
 
   var modal=document.getElementById("modalContainer");
   modal.innerHTML='<div class="modal-overlay" onclick="if(event.target===this)closeModal()">'+
-    '<div class="modal" style="max-width:480px;text-align:center;">'+
-    '<h2>📱 Pair Mobile Device</h2>'+
-    '<p style="font-size:13px;color:var(--text2);margin-bottom:12px;">'+
-    'Open NoteVault on your phone and tap <strong>"📷 Scan QR to Pair"</strong> on the setup screen.'+
+    '<div class="modal" style="max-width:500px;text-align:center;">'+
+    '<h2>🔗 Pair Another Device (PC / Mobile)</h2>'+
+    '<div style="background:var(--surface2);padding:10px 12px;border-radius:10px;border:1px solid var(--accent);margin-bottom:12px;">'+
+    '<div style="font-size:12.5px;font-weight:600;color:var(--accent);margin-bottom:6px;">💻 Pairing to a PC with No Camera? (Fastest)</div>'+
+    '<div style="font-size:12px;color:var(--text2);margin-bottom:8px;line-height:1.4;">Click <strong>🔗 Pair (QR / Code)</strong> on your PC screen, then point this phone\'s camera at the PC monitor.</div>'+
+    '<button type="button" class="btn btn-sm" id="scanPcMonitorBtn" onclick="showQrScannerModal(\'manual\')" style="width:100%;justify-content:center;font-weight:600;">📷 Scan PC Screen to Pair (E2EE)</button>'+
+    '</div>'+
+    '<p style="font-size:12px;color:var(--text2);margin-bottom:8px;line-height:1.45;">'+
+    'Or transfer offline via QR image / Pairing Code:'+
     '</p>'+
-    '<div style="background:#ffffff;padding:14px;border-radius:12px;display:inline-block;box-shadow:0 4px 16px rgba(0,0,0,0.25);margin-bottom:12px;">'+
-    svgTag+
-    '</div>'+
-    '<div style="background:var(--surface2);padding:8px 12px;border-radius:6px;font-size:12px;color:var(--text2);margin-bottom:14px;text-align:left;line-height:1.5;">'+
+    '<div id="pairQrBox" style="background:#ffffff;padding:12px;border-radius:12px;display:inline-block;box-shadow:0 4px 16px rgba(0,0,0,0.25);margin-bottom:10px;"></div>'+
+    (activePairState.token
+      ?'<label style="display:flex;align-items:center;justify-content:center;gap:8px;font-size:12.5px;color:var(--text);margin-bottom:10px;cursor:pointer;">'+
+       '<input type="checkbox" id="pairIncludeCloudCheck" checked onchange="updatePairDeviceModalContent()">'+
+       '<span>Include GitHub Cloud Sync credentials (uncheck for keys-only / no cloud sync)</span></label>'
+      :'')+
+    '<div style="background:var(--surface2);padding:8px 12px;border-radius:6px;font-size:12px;color:var(--text2);margin-bottom:10px;text-align:left;line-height:1.5;">'+
     '<div>✓ <strong>12 Recovery Words</strong>: Included</div>'+
-    '<div>'+(githubToken?'✓ <strong>GitHub Cloud Sync</strong>: Included':'○ <strong>GitHub Cloud Sync</strong>: Not configured')+'</div>'+
+    '<div id="pairCloudStatusRow"></div>'+
     '</div>'+
-    '<div style="font-size:11px;color:var(--warning);margin-bottom:16px;">'+
-    '🔒 <em>Air-Gapped Optical Transfer:</em> No credentials are sent over chat or internet.'+
+    '<div style="text-align:left;margin-bottom:10px;">'+
+    '<div style="font-size:11.5px;font-weight:600;color:var(--text2);margin-bottom:4px;">📋 Text Pairing Code (For camera-less PCs):</div>'+
+    '<textarea id="pairCodeOutput" readonly rows="2" onclick="this.select()" style="width:100%;font-family:monospace;font-size:11px;padding:8px;border-radius:6px;background:var(--bg);color:var(--text);border:1px solid var(--border);resize:none;"></textarea>'+
+    '</div>'+
+    '<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-bottom:12px;">'+
+    '<button type="button" class="btn btn-sm" onclick="copyPairingCode()">📋 Copy Pairing Code</button>'+
+    '<button type="button" class="btn btn-sm btn-ghost" onclick="downloadPairingQrPng()">💾 Save QR Image</button>'+
+    '</div>'+
+    '<div style="font-size:11px;color:var(--warning);margin-bottom:12px;">'+
+    '🔒 <em>Self-Contained Key Transfer:</em> Keep this QR/code private — it contains your 12-word master recovery key.'+
     '</div>'+
     '<div class="modal-actions" style="justify-content:center;">'+
-    '<button class="btn" onclick="closeModal()">Done</button>'+
+    '<button class="btn btn-ghost" onclick="closeModal()">Done</button>'+
     '</div></div></div>';
+
+  updatePairDeviceModalContent();
 }
 
-function showQrScannerModal(){
+function submitPairingCodeInput(){
+  var inp=document.getElementById("qrPasteCodeInput");
+  var status=document.getElementById("qrScanStatus");
+  if(!inp)return;
+  var val=inp.value.trim();
+  if(!val){
+    if(status)status.textContent="Please paste your Pairing Code (nv1:...) or JSON first.";
+    inp.focus();
+    return;
+  }
+  processScannedQrData(val);
+}
+
+function showQrScannerModal(defaultTab){
+  stopReversePairingSession();
+  var initialTab=defaultTab||"reverse";
   var modal=document.getElementById("modalContainer");
   modal.innerHTML='<div class="modal-overlay">'+
-    '<div class="modal" id="qrModalCard" style="max-width:480px;text-align:center;" ondragover="event.preventDefault();this.style.borderColor=\'var(--accent)\';" ondragleave="this.style.borderColor=\'var(--border)\';" ondrop="event.preventDefault();this.style.borderColor=\'var(--border)\';if(event.dataTransfer&&event.dataTransfer.files&&event.dataTransfer.files[0])processQrFile(event.dataTransfer.files[0]);">'+
-    '<div style="display:flex;align-items:center;justify-content:center;gap:8px;margin-bottom:8px;">'+
-    '<span style="font-size:24px;">📷</span>'+
-    '<h2 style="margin:0;font-size:19px;font-weight:700;">Pair Device via QR Code</h2>'+
+    '<div class="modal" id="qrModalCard" style="max-width:520px;text-align:center;" ondragover="event.preventDefault();this.style.borderColor=\'var(--accent)\';" ondragleave="this.style.borderColor=\'var(--border)\';" ondrop="event.preventDefault();this.style.borderColor=\'var(--border)\';if(event.dataTransfer&&event.dataTransfer.files&&event.dataTransfer.files[0])processQrFile(event.dataTransfer.files[0]);">'+
+    '<div style="display:flex;align-items:center;justify-content:center;gap:8px;margin-bottom:10px;">'+
+    '<span style="font-size:24px;">🔗</span>'+
+    '<h2 style="margin:0;font-size:19px;font-weight:700;">Pair Device</h2>'+
     '</div>'+
-    '<p style="font-size:13px;color:var(--text2);margin-bottom:12px;line-height:1.45;">'+
-    'Scan with webcam, upload an image file, or press <kbd style="background:var(--surface2);padding:2px 6px;border-radius:4px;border:1px solid var(--border);font-size:11px;font-family:inherit;">Ctrl+V</kbd> to paste a screenshot.'+
+    '<div style="display:flex;gap:6px;margin-bottom:12px;justify-content:center;flex-wrap:wrap;">'+
+    '<button type="button" class="btn btn-sm '+(initialTab==="reverse"?"":"btn-ghost")+'" id="tabReversePairBtn" onclick="switchPairReceiveTab(\'reverse\')">📱 Phone Scans PC Screen (E2EE)</button>'+
+    '<button type="button" class="btn btn-sm '+(initialTab==="manual"?"":"btn-ghost")+'" id="tabManualPairBtn" onclick="switchPairReceiveTab(\'manual\')">📷 Camera / Code / Image</button>'+
+    '</div>'+
+    '<div id="reversePairPane" style="display:'+(initialTab==="reverse"?"block":"none")+';">'+
+    '<p style="font-size:12.5px;color:var(--text2);margin-bottom:10px;line-height:1.45;">'+
+    'Open NoteVault on your unlocked phone ➔ tap <strong>⚙️ ➔ 🔗 Share QR / Pairing Code ➔ 📷 Scan PC Screen</strong> and scan below. '+
+    'Your keys transfer <strong>End-to-End Encrypted</strong> (ECDH P-256 + AES-256-GCM).'+
     '</p>'+
-    '<div id="qrVideoContainer" style="position:relative;width:100%;max-width:320px;height:240px;margin:0 auto 12px;background:#000;border-radius:10px;overflow:hidden;border:2px solid var(--accent);">'+
+    '<div id="reversePairQrBox" style="background:#ffffff;padding:12px;border-radius:12px;display:inline-block;min-width:180px;min-height:180px;box-shadow:0 4px 16px rgba(0,0,0,0.25);margin-bottom:10px;">Generating secure session...</div>'+
+    '<div id="reversePairStatus" style="font-size:12px;color:var(--accent);font-weight:600;margin-bottom:8px;">Initializing ephemeral E2EE channel...</div>'+
+    '<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-bottom:10px;">'+
+    '<button type="button" class="btn btn-sm btn-ghost" onclick="startReversePairingSession()">🔄 Refresh QR Session</button>'+
+    '</div>'+
+    '<div style="font-size:11px;color:var(--text3);margin-bottom:8px;">🔒 Public key only in QR. Relay never sees recovery words or tokens.</div>'+
+    '</div>'+
+    '<div id="manualPairPane" style="display:'+(initialTab==="manual"?"block":"none")+';">'+
+    '<p style="font-size:12.5px;color:var(--text2);margin-bottom:10px;line-height:1.45;">'+
+    'Scan a QR code with your camera, paste a Pairing Code below, upload/drop a QR image, or press <kbd style="background:var(--surface2);padding:2px 6px;border-radius:4px;border:1px solid var(--border);font-size:11px;font-family:inherit;">Ctrl+V</kbd>.'+
+    '</p>'+
+    '<div id="qrVideoContainer" style="position:relative;width:100%;max-width:300px;height:210px;margin:0 auto 10px;background:#000;border-radius:10px;overflow:hidden;border:2px solid var(--accent);">'+
     '<video id="qrVideo" playsinline autoplay muted style="width:100%;height:100%;object-fit:cover;"></video>'+
-    '<div style="position:absolute;inset:20px;border:2px dashed var(--accent);border-radius:8px;pointer-events:none;box-shadow:0 0 0 9999px rgba(0,0,0,0.45);"></div>'+
-    '<div id="qrScanLine" style="position:absolute;left:20px;right:20px;top:20px;height:2px;background:var(--accent);box-shadow:0 0 8px var(--accent);animation:qrScan 2s infinite ease-in-out;"></div>'+
+    '<div style="position:absolute;inset:18px;border:2px dashed var(--accent);border-radius:8px;pointer-events:none;box-shadow:0 0 0 9999px rgba(0,0,0,0.45);"></div>'+
+    '<div id="qrScanLine" style="position:absolute;left:18px;right:18px;top:18px;height:2px;background:var(--accent);box-shadow:0 0 8px var(--accent);animation:qrScan 2s infinite ease-in-out;"></div>'+
     '</div>'+
-    '<div id="qrFallbackContainer" style="display:none;background:var(--surface2);padding:20px 16px;border-radius:10px;border:2px dashed var(--accent);margin:0 auto 14px;max-width:360px;">'+
-    '<div style="font-size:32px;margin-bottom:6px;">📸</div>'+
-    '<div style="font-weight:600;font-size:14px;margin-bottom:4px;">Snap or Upload QR Code</div>'+
-    '<div style="font-size:12px;color:var(--text2);margin-bottom:14px;line-height:1.4;">Live camera stream is unavailable. You can upload or paste an image of your QR code directly:</div>'+
-    '<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">'+
-    '<label class="btn" style="cursor:pointer;padding:8px 16px;font-size:13px;">'+
-    '📁 Choose QR File <input type="file" accept="image/*" onchange="handleQrFileUpload(event)" style="display:none;">'+
-    '</label>'+
-    '<label class="btn btn-ghost" style="cursor:pointer;padding:8px 14px;font-size:13px;">'+
-    '📸 Camera <input type="file" accept="image/*" capture="environment" onchange="handleQrFileUpload(event)" style="display:none;">'+
-    '</label>'+
+    '<div id="qrFallbackContainer" style="display:none;background:var(--surface2);padding:12px 14px;border-radius:10px;border:1px dashed var(--accent);margin:0 auto 10px;text-align:left;">'+
+    '<div style="font-weight:600;font-size:13px;margin-bottom:4px;color:var(--accent);">💻 Camera-Free PC Pairing Active</div>'+
+    '<div style="font-size:12px;color:var(--text2);line-height:1.45;">No camera is needed — switch to <strong>📱 Phone Scans PC Screen</strong> above, paste your Pairing Code below, or upload a QR image / press <strong>Ctrl+V</strong>.</div>'+
     '</div>'+
+    '<div style="background:var(--surface2);padding:10px 12px;border-radius:8px;border:1px solid var(--border);margin-bottom:10px;text-align:left;">'+
+    '<label for="qrPasteCodeInput" style="display:block;font-size:11.5px;font-weight:600;color:var(--accent);margin-bottom:5px;">🔑 Paste Pairing Code:</label>'+
+    '<textarea id="qrPasteCodeInput" rows="2" placeholder="Paste pairing code (nv1:...) or JSON here..." style="width:100%;font-family:monospace;font-size:11.5px;margin-bottom:6px;resize:vertical;" onkeydown="if(event.key===\'Enter\'&&!event.shiftKey){event.preventDefault();submitPairingCodeInput();}"></textarea>'+
+    '<button type="button" class="btn btn-sm" id="pairFromCodeBtn" onclick="submitPairingCodeInput()" style="width:100%;justify-content:center;">🔓 Pair from Code</button>'+
     '</div>'+
-    '<div id="qrScanStatus" style="font-size:12px;color:var(--text2);margin-bottom:14px;">Initializing camera...</div>'+
-    '<div id="qrBottomButtons" style="display:flex;gap:8px;justify-content:center;margin-bottom:14px;flex-wrap:wrap;">'+
-    '<label class="btn btn-sm" style="cursor:pointer;background:var(--accent);color:var(--bg);font-weight:600;">'+
+    '<div id="qrScanStatus" style="font-size:12px;color:var(--text2);margin-bottom:10px;">Initializing camera...</div>'+
+    '<div id="qrBottomButtons" style="display:flex;gap:8px;justify-content:center;margin-bottom:10px;flex-wrap:wrap;">'+
+    '<label class="btn btn-sm btn-ghost" style="cursor:pointer;">'+
     '📁 Upload QR Image <input type="file" accept="image/*" id="qrFileInput" style="display:none;" onchange="handleQrFileUpload(event)">'+
     '</label>'+
-    '<label class="btn btn-sm btn-ghost" style="cursor:pointer;">'+
+    '<label class="btn btn-sm btn-ghost" id="qrSnapBtn" style="cursor:pointer;">'+
     '📸 Snap with Camera <input type="file" accept="image/*" capture="environment" id="qrCaptureInput" style="display:none;" onchange="handleQrFileUpload(event)">'+
     '</label>'+
     '</div>'+
-    '<div style="font-size:11px;color:var(--text3);margin-bottom:12px;">💡 Drag &amp; drop an image here, or press Ctrl+V to paste</div>'+
-    '<div class="modal-actions" style="justify-content:center;margin-top:0;">'+
+    '</div>'+
+    '<div class="modal-actions" style="justify-content:center;margin-top:4px;">'+
     '<button class="btn btn-ghost" onclick="stopQrScannerAndClose()">Cancel</button>'+
     '</div></div></div>';
 
   window.addEventListener("paste", handleQrPasteEvent);
-  startQrScanner();
+  if(initialTab==="reverse"){
+    startReversePairingSession();
+  }else{
+    startQrScanner();
+  }
+}
+
+function switchPairReceiveTab(tab){
+  var revPane=document.getElementById("reversePairPane");
+  var manPane=document.getElementById("manualPairPane");
+  var revBtn=document.getElementById("tabReversePairBtn");
+  var manBtn=document.getElementById("tabManualPairBtn");
+  if(!revPane||!manPane)return;
+  if(tab==="reverse"){
+    if(qrScannerAnimId){cancelAnimationFrame(qrScannerAnimId);qrScannerAnimId=null;}
+    if(qrScannerStream){qrScannerStream.getTracks().forEach(function(t){t.stop();});qrScannerStream=null;}
+    revPane.style.display="block";
+    manPane.style.display="none";
+    if(revBtn)revBtn.classList.remove("btn-ghost");
+    if(manBtn)manBtn.classList.add("btn-ghost");
+    startReversePairingSession();
+  }else{
+    stopReversePairingSession();
+    revPane.style.display="none";
+    manPane.style.display="block";
+    if(manBtn)manBtn.classList.remove("btn-ghost");
+    if(revBtn)revBtn.classList.add("btn-ghost");
+    startQrScanner();
+  }
+}
+
+async function startReversePairingSession(){
+  stopReversePairingSession();
+  var qrBox=document.getElementById("reversePairQrBox");
+  var statusEl=document.getElementById("reversePairStatus");
+  try{
+    var session=await generateEphemeralRelaySession();
+    activeReverseSession=session;
+    var qrPayload=JSON.stringify({nv:2,ch:session.roomId,pk:session.pkB64});
+    if(qrBox){
+      var qr=qrcode(0,'M');
+      qr.addData(qrPayload);
+      qr.make();
+      qrBox.innerHTML=qr.createSvgTag(4,8);
+    }
+
+    var handleEnvelopeStr=async function(msgStr){
+      if(!activeReverseSession||activeReverseSession!==session)return;
+      try{
+        var env=JSON.parse(msgStr);
+        if(!env||env.v!==2||!env.pk||!env.iv||!env.ct)return;
+        if(statusEl)statusEl.textContent="🔐 Encrypted keys received! Decrypting...";
+        var res=await decryptRelayEnvelope(session,env);
+        stopQrScanner();
+        if(navigator.vibrate){try{navigator.vibrate(100);}catch(_){}}
+        qrScannedPayload=res.payload;
+        qrScannedSas=res.sasCode;
+        showCompleteQrPairingModal(res.payload,res.sasCode);
+      }catch(decErr){
+        console.warn("[NoteVault Relay Decrypt]",decErr);
+      }
+    };
+
+    if(typeof EventSource!=="undefined"){
+      try{
+        reversePairEventSource=new EventSource(NTFY_RELAY_BASE+"/"+session.roomId+"/sse?since=all");
+        reversePairEventSource.onmessage=function(ev){
+          try{
+            var obj=JSON.parse(ev.data);
+            if(obj&&obj.event==="message"&&obj.message){
+              handleEnvelopeStr(obj.message);
+            }
+          }catch(_){}
+        };
+      }catch(_){}
+    }
+
+    var pollOnce=async function(){
+      if(!activeReverseSession||activeReverseSession!==session)return;
+      try{
+        var resp=await fetch(NTFY_RELAY_BASE+"/"+session.roomId+"/json?poll=1&since=all");
+        if(resp.ok){
+          var txt=await resp.text();
+          if(txt){
+            var lines=txt.trim().split("\n");
+            for(var i=0;i<lines.length;i++){
+              try{
+                var lineObj=JSON.parse(lines[i]);
+                if(lineObj&&lineObj.event==="message"&&lineObj.message){
+                  await handleEnvelopeStr(lineObj.message);
+                  return;
+                }
+              }catch(_){}
+            }
+          }
+        }
+      }catch(_){}
+    };
+    reversePairPollTimer=setInterval(pollOnce,2200);
+
+    var updateCountdown=function(){
+      if(!activeReverseSession||activeReverseSession!==session)return;
+      var rem=Math.max(0,Math.ceil((session.expiresAt-Date.now())/1000));
+      if(rem<=0){
+        stopReversePairingSession();
+        if(statusEl)statusEl.textContent="⏱️ Session expired — click 🔄 Refresh QR Session to continue.";
+        return;
+      }
+      var mins=Math.floor(rem/60);
+      var secs=String(rem%60).padStart(2,"0");
+      if(statusEl)statusEl.textContent="⏳ Waiting for phone scan... (Expires in "+mins+":"+secs+")";
+    };
+    updateCountdown();
+    reversePairCountdownTimer=setInterval(updateCountdown,1000);
+  }catch(err){
+    console.error("[NoteVault Reverse QR Error]",err);
+    if(statusEl)statusEl.textContent="Could not initialize E2EE relay: "+err.message;
+  }
 }
 
 async function startQrScanner(){
   var video=document.getElementById("qrVideo");
   var vContainer=document.getElementById("qrVideoContainer");
   var fContainer=document.getElementById("qrFallbackContainer");
-  var bButtons=document.getElementById("qrBottomButtons");
+  var snapBtn=document.getElementById("qrSnapBtn");
   var status=document.getElementById("qrScanStatus");
   if(!video)return;
 
-  if(location.protocol==="file:"){
+  if(location.protocol==="file:"||!navigator.mediaDevices||typeof navigator.mediaDevices.getUserMedia!=="function"){
     if(vContainer)vContainer.style.display="none";
     if(fContainer)fContainer.style.display="block";
-    if(bButtons)bButtons.style.display="none";
-    if(status)status.textContent="💡 Local file mode (camera streaming requires HTTPS). Tap 'Take Photo of Screen' above.";
+    if(status)status.textContent="No live camera — paste Pairing Code, upload QR image, or press Ctrl+V.";
     return;
   }
 
@@ -2134,23 +2549,26 @@ async function startQrScanner(){
     });
     video.srcObject=qrScannerStream;
     await video.play();
-    if(status)status.textContent="Scanning for QR code...";
+    if(status)status.textContent="Scanning with camera (or paste Pairing Code / QR image above)...";
     scanQrFrameLoop();
   }catch(err){
     console.warn("[NoteVault QR Camera]",err);
     if(vContainer)vContainer.style.display="none";
     if(fContainer)fContainer.style.display="block";
-    if(bButtons)bButtons.style.display="none";
+    if(err.name==="NotFoundError"&&snapBtn)snapBtn.style.display="none";
     if(status){
-      var reason=(err.name==="NotAllowedError"||err.name==="PermissionDeniedError")
-        ?"Camera permission was not granted"
-        :"Live camera unavailable ("+err.name+")";
-      status.textContent=reason+". Tap 'Take Photo of Screen' above to pair.";
+      var reason=(err.name==="NotFoundError")
+        ?"No camera detected on this device"
+        :(err.name==="NotAllowedError"||err.name==="PermissionDeniedError")
+          ?"Camera permission not granted"
+          :"Live camera unavailable ("+err.name+")";
+      status.textContent=reason+" — paste Pairing Code, upload QR image, or press Ctrl+V.";
     }
   }
 }
 
 function stopQrScanner(){
+  stopReversePairingSession();
   window.removeEventListener("paste", handleQrPasteEvent);
   if(qrScannerAnimId){
     cancelAnimationFrame(qrScannerAnimId);
@@ -2287,44 +2705,171 @@ function processQrFile(file){
 
 function processScannedQrData(rawStr){
   try{
-    var data=JSON.parse(rawStr);
-    if(!data||data.nv!==1||!Array.isArray(data.w)||data.w.length!==12){
-      throw new Error("Invalid NoteVault QR format");
-    }
+    var data=decodePairingCode(rawStr);
     stopQrScanner();
     if(navigator.vibrate){try{navigator.vibrate(100);}catch(e){}}
+    if(data.nv===2){
+      if(isLocked||!passphraseKey||!recoveryKey){
+        showToast("Unlock your source device (phone) first, then scan PC's QR code.",true);
+        showUnlock();
+        return;
+      }
+      reverseRelayConfirmTarget=data;
+      showConfirmSendRelayModal(data);
+      return;
+    }
     qrScannedPayload=data;
-    showCompleteQrPairingModal(data);
+    qrScannedSas=null;
+    showCompleteQrPairingModal(data,null);
   }catch(err){
     var status=document.getElementById("qrScanStatus");
-    if(status)status.textContent="Invalid QR code: "+err.message;
-    qrScannerAnimId=requestAnimationFrame(scanQrFrameLoop);
+    if(status)status.textContent="Invalid pairing data: "+err.message;
+    if(qrScannerStream){
+      qrScannerAnimId=requestAnimationFrame(scanQrFrameLoop);
+    }
   }
 }
 
-function showCompleteQrPairingModal(payload){
+async function showConfirmSendRelayModal(pcQrData){
+  var words=null;
+  try{
+    var encWords=await dbGet("settings","recovery_words_encrypted");
+    if(encWords&&encWords.value){
+      var decryptedStr=await decryptAESString(passphraseKey,encWords.value);
+      words=JSON.parse(decryptedStr);
+    }
+  }catch(_){}
+  if(!words||!Array.isArray(words)||words.length!==12){
+    showToast("Recovery words not found locally — use Settings -> Unlock/Confirm words first.",true);
+    closeModal();
+    return;
+  }
+  var s=await dbGet("settings","recovery_salt");
+  var recoverySalt=(s&&s.value)?s.value:"notevault-recovery";
+  reverseRelayConfirmTarget={
+    ch:pcQrData.ch,
+    pk:pcQrData.pk,
+    words:words.map(function(w){return String(w).toLowerCase().trim();}),
+    salt:recoverySalt
+  };
+
+  var hasCloud=!!githubToken;
   var modal=document.getElementById("modalContainer");
   modal.innerHTML='<div class="modal-overlay">'+
-    '<div class="modal" style="max-width:480px;">'+
-    '<h2>Pairing Successful! 🎉</h2>'+
-    '<p style="font-size:13px;color:var(--text2);margin-bottom:12px;">'+
-    'Credentials successfully loaded from QR code:'+
+    '<div class="modal" style="max-width:460px;">'+
+    '<h2>📤 Send Keys to PC (E2EE)</h2>'+
+    '<p style="font-size:13px;color:var(--text2);margin-bottom:10px;line-height:1.45;">'+
+    'Target PC Session: <code>...'+escapeHtml(pcQrData.ch.slice(-8))+'</code><br>'+
+    'Encrypted in your browser with <strong>ECDH P-256 + AES-256-GCM</strong> so the relay never sees any secrets.'+
     '</p>'+
-    '<div style="background:var(--surface2);padding:10px 14px;border-radius:8px;font-size:13px;line-height:1.6;margin-bottom:14px;">'+
-    '<div style="color:var(--green);">✓ <strong>12 Recovery Words</strong>: Loaded</div>'+
-    (payload.t?'<div style="color:var(--green);">✓ <strong>GitHub Cloud Sync</strong>: Connected</div>':'<div style="color:var(--text3);">○ GitHub Sync: Not included</div>')+
+    '<div style="background:var(--surface2);padding:10px 12px;border-radius:8px;font-size:12.5px;margin-bottom:12px;">'+
+    '<div style="color:var(--green);margin-bottom:6px;">✓ <strong>12-Word Master Key</strong> will be sent</div>'+
+    (hasCloud
+      ?'<label style="display:flex;align-items:center;gap:8px;cursor:pointer;">'+
+       '<input type="checkbox" id="relayIncludeCloudCheck" checked>'+
+       '<span>Include GitHub Cloud Sync credentials (uncheck to initialize PC keys only)</span></label>'
+      :'<div style="color:var(--text3);">○ GitHub Sync not set on this device (keys-only transfer)</div>')+
     '</div>'+
+    '<div id="relaySendStatus" style="font-size:12.5px;color:var(--accent);margin-bottom:10px;display:none;"></div>'+
+    '<div class="modal-actions">'+
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>'+
+    '<button class="btn" id="confirmSendRelayBtn" onclick="executeSendRelayToPc()">📤 Send Encrypted Keys</button>'+
+    '</div></div></div>';
+}
+
+async function executeSendRelayToPc(){
+  if(!reverseRelayConfirmTarget)return;
+  var btn=document.getElementById("confirmSendRelayBtn");
+  var statusEl=document.getElementById("relaySendStatus");
+  var includeCloudEl=document.getElementById("relayIncludeCloudCheck");
+  var includeCloud=includeCloudEl?includeCloudEl.checked:false;
+  if(btn)btn.disabled=true;
+  if(statusEl){
+    statusEl.style.display="block";
+    statusEl.textContent="🔐 Encrypting and sending to PC...";
+  }
+  try{
+    var payload={
+      nv:1,
+      w:reverseRelayConfirmTarget.words,
+      s:reverseRelayConfirmTarget.salt
+    };
+    if(includeCloud&&githubToken){
+      payload.t=githubToken;
+      payload.g=gistId||"";
+    }
+    var sealed=await encryptRelayEnvelope(
+      reverseRelayConfirmTarget.pk,
+      reverseRelayConfirmTarget.ch,
+      payload
+    );
+    var resp=await fetch(NTFY_RELAY_BASE+"/"+reverseRelayConfirmTarget.ch,{
+      method:"POST",
+      body:JSON.stringify(sealed.envelope)
+    });
+    if(!resp.ok)throw new Error("Relay returned HTTP "+resp.status);
+    reverseRelayConfirmTarget=null;
+    var modal=document.getElementById("modalContainer");
+    modal.innerHTML='<div class="modal-overlay">'+
+      '<div class="modal" style="max-width:440px;text-align:center;">'+
+      '<h2>✅ Encrypted Keys Sent!</h2>'+
+      '<p style="font-size:13px;color:var(--text2);margin-bottom:12px;">'+
+      'Check your PC screen and confirm both devices show the same verification code:'+
+      '</p>'+
+      '<div style="font-size:28px;font-weight:800;letter-spacing:4px;color:var(--accent);background:var(--surface2);padding:12px;border-radius:10px;border:1px solid var(--accent);margin-bottom:14px;">#'+escapeHtml(sealed.sasCode)+'</div>'+
+      '<div class="modal-actions" style="justify-content:center;">'+
+      '<button class="btn" onclick="closeModal()">Done</button>'+
+      '</div></div></div>';
+  }catch(err){
+    if(btn)btn.disabled=false;
+    if(statusEl){
+      statusEl.style.color="var(--danger)";
+      statusEl.textContent="Send failed: "+err.message;
+    }
+  }
+}
+
+function showCompleteQrPairingModal(payload, sasCode){
+  var modal=document.getElementById("modalContainer");
+  var hasCloud=!!(payload&&payload.t);
+  modal.innerHTML='<div class="modal-overlay">'+
+    '<div class="modal" style="max-width:490px;">'+
+    '<h2>Pairing Credentials Ready! 🎉</h2>'+
+    (sasCode
+      ?'<div style="background:rgba(16,185,129,0.12);border:1px solid var(--green);border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:13px;display:flex;align-items:center;justify-content:space-between;">'+
+       '<span>🔒 E2EE Verification Code (match phone):</span>'+
+       '<strong style="font-size:16px;letter-spacing:2px;color:var(--green);">#'+escapeHtml(sasCode)+'</strong></div>'
+      :'<p style="font-size:13px;color:var(--text2);margin-bottom:10px;">Loaded from QR / Pairing Code:</p>')+
+    '<div style="background:var(--surface2);padding:10px 14px;border-radius:8px;font-size:13px;line-height:1.6;margin-bottom:12px;">'+
+    '<div style="color:var(--green);">✓ <strong>12 Recovery Words</strong>: Loaded (Shared Encryption Key)</div>'+
+    (hasCloud
+      ?'<div style="color:var(--green);">✓ <strong>GitHub Cloud Sync</strong>: Credentials Included</div>'
+      :'<div style="color:var(--text3);">○ GitHub Cloud Sync: Not included (Local / Key-only initialization)</div>')+
+    '</div>'+
+    (hasCloud
+      ?'<div style="background:var(--surface2);padding:10px 12px;border-radius:8px;margin-bottom:12px;font-size:12.5px;display:flex;flex-direction:column;gap:8px;">'+
+       '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;">'+
+       '<input type="checkbox" id="qrSaveCloudCredsCheck" checked>'+
+       '<span>Save GitHub Token &amp; Gist link on this device (for optional manual Sync later)</span>'+
+       '</label>'+
+       '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;">'+
+       '<input type="checkbox" id="qrSyncNowCheck">'+
+       '<span><strong>Pull &amp; sync existing notes now</strong> (Leave unchecked to initialize this device without downloading notes over)</span>'+
+       '</label>'+
+       '</div>'
+      :'')+
     '<p style="font-size:13px;margin-bottom:8px;">Set a passphrase for this device (min 8 chars):</p>'+
     '<input type="password" id="qrPassphrase" placeholder="Enter passphrase" autocomplete="new-password" onkeydown="if(event.key===\'Enter\')document.getElementById(\'qrPassphraseConfirm\').focus()">'+
     '<input type="password" id="qrPassphraseConfirm" placeholder="Confirm passphrase" onkeydown="if(event.key===\'Enter\')finishQrPairing()">'+
     '<div id="qrPairError" style="color:var(--danger);font-size:13px;margin-bottom:8px;display:none;"></div>'+
-    '<div class="modal-actions">'+
+    '<div class="modal-actions" style="flex-wrap:wrap;gap:8px;">'+
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>'+
-    '<button class="btn" id="finishQrPairBtn" onclick="finishQrPairing()">Unlock &amp; Sync</button>'+
+    '<button class="btn '+(hasCloud?'btn-ghost':'')+'" id="finishQrInitOnlyBtn" onclick="finishQrPairing(false)">Initialize Only (No Sync)</button>'+
+    (hasCloud?'<button class="btn" id="finishQrPairBtn" onclick="finishQrPairing(true)">Initialize &amp; Sync</button>':'')+
     '</div></div></div>';
 }
 
-async function finishQrPairing(){
+async function finishQrPairing(explicitSyncNow){
   if(!qrScannedPayload)return;
   var pw=document.getElementById("qrPassphrase").value;
   var confirm=document.getElementById("qrPassphraseConfirm").value;
@@ -2341,6 +2886,13 @@ async function finishQrPairing(){
     return;
   }
 
+  var saveCredsEl=document.getElementById("qrSaveCloudCredsCheck");
+  var syncNowEl=document.getElementById("qrSyncNowCheck");
+  var saveCloudCreds=saveCredsEl?saveCredsEl.checked:true;
+  var shouldSyncNow=(typeof explicitSyncNow==="boolean")
+    ? (explicitSyncNow || (syncNowEl?syncNowEl.checked:false))
+    : (syncNowEl?syncNowEl.checked:false);
+
   try{
     var words=(qrScannedPayload.w||[]).map(function(w){return String(w).toLowerCase().trim();});
     var recoverySalt=qrScannedPayload.s||"notevault-recovery";
@@ -2348,8 +2900,13 @@ async function finishQrPairing(){
     if(db){
       await dbClear("notes").catch(function(){});
       await dbClear("folders").catch(function(){});
+      await dbDelete("settings","github_token_encrypted").catch(function(){});
+      await dbDelete("settings","gist_id").catch(function(){});
     }
     decryptedNotesCache.clear();
+    githubToken=null;
+    gistId=null;
+    syncEnabled=false;
 
     await dbPut("settings",{key:"recovery_salt",value:recoverySalt});
     var rKey=await deriveKey(words.join(" "),recoverySalt,100000,true);
@@ -2368,16 +2925,18 @@ async function finishQrPairing(){
     var verify=await encryptAESString(recoveryKey,"notevault-verify");
     await dbPut("settings",{key:"recovery_verify",value:verify});
 
-    if(qrScannedPayload.t){
+    if(saveCloudCreds&&qrScannedPayload.t){
       githubToken=String(qrScannedPayload.t).trim();
       var encTok=await encryptAESString(recoveryKey,githubToken);
       await dbPut("settings",{key:"github_token_encrypted",value:encTok});
-      syncEnabled=true;
-      await dbPut("settings",{key:"auto_sync",value:true});
-    }
-    if(qrScannedPayload.g){
-      gistId=String(qrScannedPayload.g).trim();
-      await dbPut("settings",{key:"gist_id",value:gistId});
+      syncEnabled=!!shouldSyncNow;
+      await dbPut("settings",{key:"auto_sync",value:syncEnabled});
+      if(qrScannedPayload.g){
+        gistId=String(qrScannedPayload.g).trim();
+        await dbPut("settings",{key:"gist_id",value:gistId});
+      }
+    }else{
+      await dbPut("settings",{key:"auto_sync",value:false});
     }
 
     await dbPut("settings",{key:"setup_complete",value:true});
@@ -2388,11 +2947,13 @@ async function finishQrPairing(){
     await refreshFolderTree();
     updatePreview();
     updateSyncIndicator();
-    showToast("Device paired & synced successfully! 🎉");
     await restoreLastOpenedNote();
 
-    if(githubToken){
+    if(shouldSyncNow&&githubToken){
+      showToast("Device paired! Syncing notes...");
       manualSync();
+    }else{
+      showToast("Device initialized cleanly! (Local vault ready, no notes synced)");
     }
   }catch(e){
     err.textContent="Error completing pairing: "+e.message;
@@ -2431,8 +2992,8 @@ async function openSettings(){
     '<h2>Settings</h2>'+
     '<div style="overflow-y:auto;flex:1;-webkit-overflow-scrolling:touch;padding-right:4px;display:flex;flex-direction:column;gap:2px;">'+
     (deferredInstallPrompt?'<div class=settings-row style="background:var(--surface2);padding:10px 12px;border-radius:8px;margin-bottom:8px;"><label style="font-weight:600;color:var(--accent);">Install App</label><button class="btn btn-sm" onclick="triggerPwaInstall()">📲 Install NoteVault</button></div>':'')+
-    '<div class=settings-row style="background:var(--surface2);padding:8px 12px;border-radius:8px;margin-bottom:8px;"><label style="font-weight:600;color:var(--accent);">Pair Mobile Device</label>'+
-    '<button class="btn btn-sm" onclick="showPairDeviceModal()">📱 Generate Pairing QR</button></div>'+
+    '<div class=settings-row style="background:var(--surface2);padding:8px 12px;border-radius:8px;margin-bottom:8px;"><label style="font-weight:600;color:var(--accent);">Pair Mobile / PC</label>'+
+    '<button class="btn btn-sm" onclick="showPairDeviceModal()">🔗 Share QR / Pairing Code</button></div>'+
     '<div class=settings-row><label>GitHub Token</label>'+
     '<button class="btn btn-sm btn-ghost" onclick="setGithubToken()">'+(tokSet?"Change":"Set")+'</button></div>'+
     '<div class=settings-row><label>Gist ID</label><div style="display:flex;align-items:center;gap:6px;">'+
@@ -2476,11 +3037,12 @@ function showHelpModal(activeTab){
   var tabContent = "";
   if(activeTab === "mobile"){
     tabContent = '<div style="font-size:13px;line-height:1.6;color:var(--text2);display:flex;flex-direction:column;gap:14px;">'+
-      '<div style="background:var(--surface2);padding:10px 12px;border-radius:8px;"><strong style="color:var(--accent);">⭐ Method 1: 1-Tap QR Code Pairing (Instant &amp; Air-Gapped)</strong>'+
+      '<div style="background:var(--surface2);padding:10px 12px;border-radius:8px;"><strong style="color:var(--accent);">⭐ Method 1: Instant Reverse QR (Phone ➔ Camera-less PC, E2EE)</strong>'+
       '<ol style="padding-left:18px;margin-top:6px;">'+
-      '<li>On your PC: Go to <strong>Settings (⚙️) ➔ 📱 Generate Pairing QR</strong>.</li>'+
-      '<li>On your Phone: Open NoteVault and tap <strong>"📷 Scan QR to Pair"</strong> on the setup screen.</li>'+
-      '<li>Scan the QR code with your camera — your 12 recovery words and GitHub Token are transferred instantly with zero typing!</li>'+
+      '<li>On your PC: Tap <strong>🔗 Pair (QR / Code)</strong> on the Setup/Unlock screen (shows a one-time QR on your monitor).</li>'+
+      '<li>On your Phone: Open <strong>Settings (⚙️) ➔ 🔗 Share QR / Pairing Code ➔ 📷 Scan PC Screen</strong> and scan the PC screen.</li>'+
+      '<li>Keys transfer End-to-End Encrypted (ECDH P-256 + AES-256-GCM). Choose <strong>Initialize Only (No Sync)</strong> to keep notes empty locally or <strong>Initialize &amp; Sync</strong> to pull notes.</li>'+
+      '<li><em>Offline alternative:</em> Switch to the <strong>📷 Camera / Code / Image</strong> tab to scan directly, paste an <code>nv1:...</code> Pairing Code, or drop/Ctrl+V a QR screenshot.</li>'+
       '</ol></div>'+
       '<div><strong style="color:var(--accent);">Method 2: Transfer via Telegram (100% Offline Standalone File)</strong>'+
       '<ol style="padding-left:18px;margin-top:6px;">'+
@@ -2798,7 +3360,7 @@ function initResizers(){
   if(paneResizer&&editorPane&&previewPane){
     paneResizer.addEventListener("mousedown",function(e){
       e.preventDefault();
-      var container=document.getElementById("mainPanes");
+      var container=document.getElementById("mainPanes")||editorPane.parentElement;
       if(!container)return;
       var startX=e.clientX;
       var startW=editorPane.getBoundingClientRect().width;

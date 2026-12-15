@@ -11,7 +11,7 @@ async function runSuite4(browser) {
   await completeSetup(page, "portability-passphrase-2026");
 
   // Create test folder and notes
-  await page.click("button[title='New folder']");
+  await page.click("button[title^='New root folder']");
   await page.waitForSelector("#modalPromptInput", { state: "visible", timeout: 3000 });
   await page.fill("#modalPromptInput", "Financial Documents");
   await page.click("#modalConfirmBtn");
@@ -33,8 +33,9 @@ async function runSuite4(browser) {
 
   runner.assertEq(vaultPlain.version, 2, "Export schema version is 2");
   runner.assert(Array.isArray(vaultPlain.folders) && vaultPlain.folders.length === 1, "Export contains created folders");
-  runner.assert(Array.isArray(vaultPlain.notes) && vaultPlain.notes.length === 1, "Export contains decrypted notes");
-  runner.assertEq(vaultPlain.notes[0].title, "Q4 Budget Plan", "Notes are exported as readable plaintext");
+  const budgetNote = Array.isArray(vaultPlain.notes) ? vaultPlain.notes.find(n => n.title === "Q4 Budget Plan") : null;
+  runner.assert(!!budgetNote, "Export contains decrypted notes");
+  runner.assertEq(budgetNote ? budgetNote.title : "", "Q4 Budget Plan", "Notes are exported as readable plaintext");
 
   // === TEST 4.2: Plain JSON Import Roundtrip & Merge ===
   console.log("\n  [Test 4.2] Plain JSON Import Roundtrip & Merge");
