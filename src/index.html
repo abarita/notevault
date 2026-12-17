@@ -365,7 +365,17 @@ function generateUUID(){
 
 // === STATE ===
 var db=null,currentNoteId=null,currentFolderId=null,saveTimer=null,expandedFolders=new Set();
-var recoveryKey=null,passphraseKey=null,githubToken=null,gistId=null,syncEnabled=false;
+var recoveryKey=null,passphraseKey=null,githubToken=null,gistId=null,syncEnabled=false,explicitAutoSyncDisabled=false;
+
+function hasFirebaseUser(){
+  return !!(typeof window!=="undefined"&&window.HubFirebase&&window.HubFirebase.isReady());
+}
+function isAutoSyncEffective(){
+  return !explicitAutoSyncDisabled&&(hasFirebaseUser()||(syncEnabled&&!!githubToken&&!!gistId));
+}
+function canAutoSyncNow(){
+  return !isLocked&&!!recoveryKey&&!syncInProgress&&isAutoSyncEffective();
+}
 var isLocked=true,searchQuery="",autoSyncTimer=null,mermaidReady=false,syncInProgress=false;
 var decryptedNotesCache=new Map();
 
@@ -882,7 +892,7 @@ async function deleteFolder(id){
       if(currentNoteId&&!decryptedNotesCache.has(currentNoteId)){currentNoteId=null;clearEditor();}
       await refreshFolderTree();
       showToast("Deleted");
-      if(syncEnabled&&githubToken&&gistId&&!syncInProgress){
+      if(canAutoSyncNow()){
         manualSync();
       }
     }
@@ -1091,7 +1101,7 @@ async function deleteCurrentNote(){
       clearEditor();
       await refreshFolderTree();
       showToast("Deleted");
-      if(syncEnabled&&githubToken&&gistId&&!syncInProgress){
+      if(canAutoSyncNow()){
         manualSync();
       }
     }
@@ -1518,12 +1528,14 @@ async function doUnlock(){var pw=document.getElementById("unlockPassphrase").val
     var tokenEnc=await dbGet("settings","github_token_encrypted");
     if(tokenEnc){try{githubToken=await decryptAESString(recoveryKey,tokenEnc.value);}catch(_){githubToken=null;}}
     var gid=await dbGet("settings","gist_id");if(gid)gistId=gid.value;
-    var se=await dbGet("settings","auto_sync");if(se)syncEnabled=se.value;
+    var se=await dbGet("settings","auto_sync");
+    if(se){syncEnabled=!!se.value;explicitAutoSyncDisabled=(se.value===false);}else{explicitAutoSyncDisabled=false;}
     closeModal();isLocked=false;
     await loadAllNotesDecrypted();
     await ensureWelcomeNote();
     await refreshFolderTree();updatePreview();updateSyncIndicator();showToast("Unlocked");
     await restoreLastOpenedNote();
+    if(canAutoSyncNow()){manualSync();}
   }catch(e){err.textContent="Error unlocking: "+e.message;err.style.display="";}}
 
 async function restoreLastOpenedNote(){
@@ -1681,13 +1693,109 @@ async function doChangePassphrase(){
   }catch(e){err.textContent="Error: "+e.message;err.style.display="";}
 }
 
-// === GITHUB GIST SYNC ===
-async function manualSync(){
-  if(!githubToken){showToast("Set up GitHub token in Settings first",true);return;}
-  if(syncInProgress)return;
+// === CLOUD SYNC (FIREBASE PRIMARY + GITHUB GIST SECONDARY BACKUP) ===
+async function syncWithFirebaseVault(){
+  var fb=typeof window!=="undefined"?window.HubFirebase:null;
+  if(!fb)return false;
+  try{await fb.init();}catch(_){}
+  if(!fb.isReady()||!recoveryKey)return false;
+
+  var remoteBlob=await fb.readAppDoc("notevault");
+  if(remoteBlob&&remoteBlob.iv&&remoteBlob.data){
+    var decryptedStr=null;
+    try{
+      decryptedStr=await decryptAES(recoveryKey,{iv:remoteBlob.iv,ciphertext:remoteBlob.data});
+    }catch(decryptErr){
+      console.error("[NoteVault Firebase Decrypt Exception]",decryptErr);
+      if(decryptErr.name==="OperationError"||(decryptErr.message&&decryptErr.message.toLowerCase().includes("operation"))){
+        showToast("Firebase vault encrypted with a different 12-word recovery key",true);
+        showFirebaseKeyMismatchModal();
+      }else{
+        showToast("Firebase vault parse error: "+decryptErr.message,true);
+      }
+      throw decryptErr;
+    }
+    if(decryptedStr){
+      try{
+        var vault=JSON.parse(decryptedStr);
+        await mergeVault(vault);
+      }catch(mErr){console.error("[NoteVault Firebase Merge Error]",mErr);}
+    }
+  }
+
+  var vault2=await getVaultJSON();
+  var encrypted=await encryptAES(recoveryKey,JSON.stringify(vault2));
+  var payload={v:1,iv:encrypted.iv,data:encrypted.ciphertext,updatedAt:Date.now()};
+  var writeRes=await fb.writeAppDoc("notevault",payload);
+  if(writeRes&&writeRes.ok===false&&writeRes.reason==="payload-too-large"){
+    showToast("NoteVault exceeds Firestore 1 MiB limit — use Gist/Export backup",true);
+  }
+  return true;
+}
+
+function showFirebaseKeyMismatchModal(){
+  var modal=document.getElementById("modalContainer");
+  modal.innerHTML='<div class="modal-overlay">'+
+    '<div class="modal" style="max-width:500px;">'+
+    '<h2>Firebase Vault Key Mismatch</h2>'+
+    '<p style="color:var(--text2);font-size:13px;line-height:1.5;margin-bottom:12px;">'+
+    'The encrypted NoteVault stored in your Firebase profile uses a <strong>different 12-word recovery key</strong> than this browser vault.'+
+    '</p>'+
+    '<div style="display:flex;flex-direction:column;gap:10px;">'+
+    '<button class="btn btn-danger" onclick="forceOverwriteFirebaseVault()">⚠️ Overwrite Firebase Vault with Local Vault</button>'+
+    '<button class="btn btn-ghost" onclick="closeModal()">Keep Local &amp; Cancel</button>'+
+    '</div></div></div>';
+}
+
+async function forceOverwriteFirebaseVault(){
+  closeModal();
+  if(!hasFirebaseUser()||!recoveryKey)return;
   syncInProgress=true;updateSyncIndicator();
   try{
-    if(!gistId){await firstSync();}else{await syncToGist();}
+    var vault=await getVaultJSON();
+    var encrypted=await encryptAES(recoveryKey,JSON.stringify(vault));
+    await window.HubFirebase.writeAppDoc("notevault",{v:1,iv:encrypted.iv,data:encrypted.ciphertext,updatedAt:Date.now()});
+    await dbPut("settings",{key:"last_synced_at",value:Date.now()});
+    updateSyncIndicator();
+    showToast("Firebase vault updated!");
+  }catch(e){
+    showToast("Firebase overwrite error: "+e.message,true);
+  }finally{
+    syncInProgress=false;updateSyncIndicator();
+  }
+}
+
+async function manualSync(){
+  var fb=typeof window!=="undefined"?window.HubFirebase:null;
+  if(fb){try{await fb.init();}catch(_){}}
+  var fbReady=hasFirebaseUser();
+  var hasGist=!!githubToken;
+  if(!fbReady&&!hasGist){showToast("Sign in on Hub (or set up GitHub token in Settings)",true);return;}
+  if(!recoveryKey||isLocked){showToast("Unlock NoteVault first",true);return;}
+  if(syncInProgress)return;
+  syncInProgress=true;updateSyncIndicator();
+  var fbDone=false,gistDone=false;
+  try{
+    if(fbReady){
+      try{
+        await syncWithFirebaseVault();
+        fbDone=true;
+      }catch(fbErr){
+        console.warn("[NoteVault Firebase Sync]",fbErr&&fbErr.message);
+      }
+    }
+    if(hasGist){
+      if(!gistId){await firstSync();}else{await syncToGist();}
+      gistDone=true;
+      if(fbReady&&fbDone){
+        try{await syncWithFirebaseVault();}catch(_){}
+      }
+    }
+    if(fbDone||gistDone){
+      await dbPut("settings",{key:"last_synced_at",value:Date.now()});
+      var via=(fbDone&&gistDone)?"Firebase + Gist":fbDone?"Firebase":"Gist";
+      showToast("Synced ("+via+")!");
+    }
   }catch(e){
     console.error("[NoteVault Sync Unhandled Error]",e);
     showToast("Sync error: "+e.message,true);
@@ -1983,11 +2091,13 @@ async function mergeVault(vault){
 function updateSyncIndicator(){var dot=document.querySelector("#syncIndicator .sync-dot");var label=document.getElementById("syncLabel");
   if(!dot||!label)return;
   if(syncInProgress){dot.className="sync-dot syncing";label.textContent="Syncing...";return;}
-  if(!githubToken||!gistId){dot.className="sync-dot never";label.textContent="Offline";return;}
-  if(syncEnabled){dot.className="sync-dot synced";label.textContent="Auto";}else{dot.className="sync-dot never";label.textContent="Manual";}
+  var fbReady=hasFirebaseUser();
+  if(!fbReady&&(!githubToken||!gistId)){dot.className="sync-dot never";label.textContent="Offline";return;}
+  var isAuto=isAutoSyncEffective();
+  if(isAuto){dot.className="sync-dot synced";label.textContent=fbReady?"Firebase":"Auto";}else{dot.className="sync-dot never";label.textContent="Manual";}
   dbGet("settings","last_synced_at").then(function(s){if(s&&s.value){var diff=Date.now()-s.value;var ago;
     if(diff<60000)ago="just now";else if(diff<3600000)ago=Math.round(diff/60000)+"m ago";else if(diff<86400000)ago=Math.round(diff/3600000)+"h ago";else ago=Math.round(diff/86400000)+"d ago";
-    label.textContent=(syncEnabled?"Auto":"Manual")+" \u00B7 "+ago;}}).catch(function(){});}
+    label.textContent=(fbReady?"Firebase":isAuto?"Auto":"Manual")+" \u00B7 "+ago;}}).catch(function(){});}
 
 // === QR CODE PAIRING SYSTEM ===
 var qrScannerStream=null;
@@ -3061,9 +3171,15 @@ async function openSettings(){
     }
   }catch(_){}
 
+  var fbUser=(typeof window!=="undefined"&&window.HubFirebase)?window.HubFirebase.getUser():null;
+  var fbRow='<div class=settings-row style="background:var(--surface2);padding:8px 12px;border-radius:8px;margin-bottom:8px;">'+
+    '<label style="font-weight:600;">☁️ Hub Profile (Firebase)</label>'+
+    '<span style="font-size:12px;color:'+(fbUser?'var(--green)':'var(--text2)')+';">'+(fbUser?escapeHtml(fbUser.email||fbUser.displayName)+' (E2EE)': 'Guest / Offline')+'</span></div>';
+
   modal.innerHTML='<div class="modal-overlay" onclick="if(event.target===this)closeModal()"><div class="modal" style="max-width:520px;max-height:85vh;display:flex;flex-direction:column;">'+
     '<h2>Settings</h2>'+
     '<div style="overflow-y:auto;flex:1;-webkit-overflow-scrolling:touch;padding-right:4px;display:flex;flex-direction:column;gap:2px;">'+
+    fbRow+
     (deferredInstallPrompt?'<div class=settings-row style="background:var(--surface2);padding:10px 12px;border-radius:8px;margin-bottom:8px;"><label style="font-weight:600;color:var(--accent);">Install App</label><button class="btn btn-sm" onclick="triggerPwaInstall()">📲 Install NoteVault</button></div>':'')+
     '<div class=settings-row style="background:var(--surface2);padding:8px 12px;border-radius:8px;margin-bottom:8px;"><label style="font-weight:600;color:var(--accent);">Pair Mobile / PC</label>'+
     '<button class="btn btn-sm" onclick="showPairDeviceModal()">🔗 Share QR / Pairing Code</button></div>'+
@@ -3308,6 +3424,7 @@ async function saveGithubToken(){
   var encTok=await encryptAESString(recoveryKey,githubToken);
   await dbPut("settings",{key:"github_token_encrypted",value:encTok});
   syncEnabled=true;
+  explicitAutoSyncDisabled=false;
   await dbPut("settings",{key:"auto_sync",value:true});
   closeModal();
   updateSyncIndicator();
@@ -3325,11 +3442,15 @@ async function removeGithubToken(){
   showToast("Token removed");
 }
 
-async function toggleAutoSync(){syncEnabled=!syncEnabled;await dbPut("settings",{key:"auto_sync",value:syncEnabled});
+async function toggleAutoSync(){
+  var next=hasFirebaseUser()?explicitAutoSyncDisabled:!syncEnabled;
+  syncEnabled=next;
+  explicitAutoSyncDisabled=!next;
+  await dbPut("settings",{key:"auto_sync",value:syncEnabled});
   updateSyncIndicator();openSettings();showToast("Auto-sync "+(syncEnabled?"on":"off"));}
 
 function scheduleAutoSync(){
-  if(!syncEnabled||!githubToken||!gistId)return;
+  if(!isAutoSyncEffective())return;
   clearTimeout(autoSyncTimer);
   autoSyncTimer=setTimeout(function(){
     if(currentNoteId)saveCurrentNote();
@@ -3339,21 +3460,21 @@ function scheduleAutoSync(){
 
 // Periodic background check every 60 seconds (pulls remote edits & Cadence notes automatically)
 setInterval(function(){
-  if(!isLocked&&!document.hidden&&navigator.onLine&&githubToken&&syncEnabled&&!syncInProgress){
+  if(!document.hidden&&navigator.onLine&&canAutoSyncNow()){
     manualSync();
   }
 },60000);
 
 if(typeof document!=="undefined"){
   document.addEventListener("visibilitychange",function(){
-    if(document.visibilityState==="visible"&&!isLocked&&githubToken&&syncEnabled&&!syncInProgress){
+    if(document.visibilityState==="visible"&&canAutoSyncNow()){
       manualSync();
     }
   });
 }
 if(typeof window!=="undefined"){
   window.addEventListener("focus",function(){
-    if(!isLocked&&githubToken&&syncEnabled&&!syncInProgress){
+    if(canAutoSyncNow()){
       manualSync();
     }
   });
@@ -3614,7 +3735,23 @@ async function init(){
     applyMobileView();
     updateLockBtn();
     await refreshFolderTree();
-    var autoSync=await dbGet("settings","auto_sync");if(autoSync)syncEnabled=autoSync.value;
+    var autoSync=await dbGet("settings","auto_sync");if(autoSync){syncEnabled=!!autoSync.value;explicitAutoSyncDisabled=(autoSync.value===false);}
+    if(typeof window!=="undefined"&&window.HubFirebase){
+      window.HubFirebase.registerSignOutFlush(function(){if(!isLocked&&recoveryKey)return syncWithFirebaseVault();});
+      window.HubFirebase.init().then(function(){
+        updateSyncIndicator();
+        if(canAutoSyncNow())manualSync();
+      }).catch(function(){});
+      window.addEventListener("hub-auth-changed",function(e){
+        var detail=(e&&e.detail)||{};
+        if(detail.source==="auth-change"&&detail.profileSwitched){
+          location.reload();
+        }else if(detail.source==="migration-resolved"){
+          updateSyncIndicator();
+          if(canAutoSyncNow())manualSync();
+        }
+      });
+    }
     if('caches' in window){
       try{
         var cacheKeys = await caches.keys();
@@ -3651,7 +3788,7 @@ async function init(){
     edEl.addEventListener("blur",function(){
       if(currentNoteId){
         saveCurrentNote();
-        if(syncEnabled&&githubToken&&gistId&&!syncInProgress){
+        if(canAutoSyncNow()){
           clearTimeout(autoSyncTimer);
           manualSync();
         }
@@ -3661,7 +3798,7 @@ async function init(){
   document.addEventListener("visibilitychange",function(){
     if(document.visibilityState==="hidden"&&currentNoteId){
       saveCurrentNote();
-      if(syncEnabled&&githubToken&&gistId&&!syncInProgress){
+      if(canAutoSyncNow()){
         clearTimeout(autoSyncTimer);
         manualSync();
       }

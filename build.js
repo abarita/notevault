@@ -45,6 +45,8 @@ function build() {
   const purifyJs = fs.readFileSync(purifyPath, "utf8");
   const qrcodeJs = fs.readFileSync(qrcodePath, "utf8");
   const jsqrJs = fs.readFileSync(jsqrPath, "utf8");
+  const hubFirebasePath = path.join(__dirname, "..", "hub", "hub-firebase.js");
+  const hubFirebaseJs = fs.existsSync(hubFirebasePath) ? fs.readFileSync(hubFirebasePath, "utf8") : "";
 
   const inlinedVendors = [
     "<script>",
@@ -56,8 +58,9 @@ function build() {
     qrcodeJs,
     "// === INLINED JSQR (QR Scanner Decoder) ===",
     jsqrJs,
+    hubFirebaseJs ? "// === INLINED HUB-FIREBASE ===\n" + hubFirebaseJs : "",
     "</script>"
-  ].join("\n");
+  ].filter(Boolean).join("\n");
 
   const vendorRegex = /<!-- INLINE_VENDOR_START -->[\s\S]*?<!-- INLINE_VENDOR_END -->/;
   if (!vendorRegex.test(html)) {
