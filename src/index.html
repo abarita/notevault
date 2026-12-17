@@ -1309,12 +1309,16 @@ async function showSetup(){var modal=document.getElementById("modalContainer");
     '</div>'+
     '</div></div></div>';}
 
-async function showRestoreExistingVault(){var modal=document.getElementById("modalContainer");
+async function showRestoreExistingVault(fromFirebaseCloud){var modal=document.getElementById("modalContainer");
   modal.innerHTML='<div class=modal-overlay><div class=modal style="max-width:540px;">'+
     '<div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">'+
-    '<span style="font-size:24px;line-height:1;">🔄</span>'+
-    '<h2 style="margin:0;font-size:19px;font-weight:700;">Restore Existing Vault</h2>'+
+    '<span style="font-size:24px;line-height:1;">'+(fromFirebaseCloud?'☁️':'🔄')+'</span>'+
+    '<h2 style="margin:0;font-size:19px;font-weight:700;">'+(fromFirebaseCloud?'Restore Vault from Cloud':'Restore Existing Vault')+'</h2>'+
     '</div>'+
+    (fromFirebaseCloud
+      ?'<div style="background:rgba(16,185,129,0.12);border:1px solid var(--green);border-radius:8px;padding:9px 12px;font-size:12.5px;line-height:1.45;margin-bottom:12px;">'
+       +'An encrypted NoteVault was found in your Firebase profile. Enter your <strong>12 recovery words</strong> (or tap <strong>Pair QR / Code</strong>) to decrypt it on this device.</div>'
+      :'')+
     '<p style="margin-bottom:14px;color:var(--text2);font-size:13.5px;line-height:1.45;">Enter the 12 recovery words from your other device, or scan a pairing QR code.</p>'+
     '<textarea id=restoreWords rows=3 placeholder="Enter all 12 words separated by spaces" style="font-family:monospace;margin-bottom:10px;"></textarea>'+
     '<div style="position:relative;margin-bottom:10px;">'+
@@ -1393,23 +1397,28 @@ async function doRestoreExistingVault(){
     await loadAllNotesDecrypted();
     await refreshFolderTree();
     updatePreview();
+    updateSyncIndicator();
     showToast("Vault restored successfully!");
 
-    setTimeout(function(){
-      showPromptModal({
-        title:"Link GitHub Cloud Sync",
-        message:"To pull and sync your notes from GitHub, enter your GitHub Personal Access Token (or skip to add later in Settings):",
-        placeholder:"ghp_...",
-        confirmText:"Save & Sync",
-        cancelText:"Skip for now",
-        onConfirm:async function(tok){
-          if((tok||"").trim()){
-            await saveGithubToken((tok||"").trim());
-            manualSync();
+    if(hasFirebaseUser()){
+      try{await manualSync();}catch(_){}
+    }else{
+      setTimeout(function(){
+        showPromptModal({
+          title:"Link GitHub Cloud Sync",
+          message:"To pull and sync your notes from GitHub, enter your GitHub Personal Access Token (or skip to add later in Settings):",
+          placeholder:"ghp_...",
+          confirmText:"Save & Sync",
+          cancelText:"Skip for now",
+          onConfirm:async function(tok){
+            if((tok||"").trim()){
+              await saveGithubToken((tok||"").trim());
+              manualSync();
+            }
           }
-        }
-      });
-    }, 400);
+        });
+      }, 400);
+    }
   }catch(e){
     err.textContent="Error restoring vault: "+e.message;
     err.style.display="";
@@ -3728,6 +3737,26 @@ async function init(){
       }
       return;
     }
+    // Reconcile Firebase profile & NoteVaultDB isolation BEFORE opening DB / checking isSetup()
+    // so NoteVaultDB is never swapped underneath an open passphrase unlock prompt.
+    if(typeof window!=="undefined"&&window.HubFirebase){
+      window.HubFirebase.registerSignOutFlush(function(){if(!isLocked&&recoveryKey)return syncWithFirebaseVault();});
+      try{
+        await Promise.race([
+          window.HubFirebase.init(),
+          new Promise(function(r){setTimeout(r,3500);})
+        ]);
+      }catch(_){}
+      window.addEventListener("hub-auth-changed",function(e){
+        var detail=(e&&e.detail)||{};
+        if(detail.profileSwitched&&(detail.source==="auth-change"||detail.source==="init")){
+          location.reload();
+        }else if(detail.source==="migration-resolved"){
+          updateSyncIndicator();
+          if(canAutoSyncNow())manualSync();
+        }
+      });
+    }
     await openDB();
     await initTheme();
     initResizers();
@@ -3736,22 +3765,7 @@ async function init(){
     updateLockBtn();
     await refreshFolderTree();
     var autoSync=await dbGet("settings","auto_sync");if(autoSync){syncEnabled=!!autoSync.value;explicitAutoSyncDisabled=(autoSync.value===false);}
-    if(typeof window!=="undefined"&&window.HubFirebase){
-      window.HubFirebase.registerSignOutFlush(function(){if(!isLocked&&recoveryKey)return syncWithFirebaseVault();});
-      window.HubFirebase.init().then(function(){
-        updateSyncIndicator();
-        if(canAutoSyncNow())manualSync();
-      }).catch(function(){});
-      window.addEventListener("hub-auth-changed",function(e){
-        var detail=(e&&e.detail)||{};
-        if(detail.source==="auth-change"&&detail.profileSwitched){
-          location.reload();
-        }else if(detail.source==="migration-resolved"){
-          updateSyncIndicator();
-          if(canAutoSyncNow())manualSync();
-        }
-      });
-    }
+    updateSyncIndicator();
     if('caches' in window){
       try{
         var cacheKeys = await caches.keys();
@@ -3760,7 +3774,21 @@ async function init(){
     }
     if(location.protocol!=="file:"){if("serviceWorker"in navigator){try{await navigator.serviceWorker.register("sw.js");}catch(e){}}}
     var setup=await isSetup();
-    if(!setup){await showSetup();}else{await showUnlock();}
+    if(!setup){
+      var hasRemoteCloudVault=false;
+      if(hasFirebaseUser()&&typeof window!=="undefined"&&window.HubFirebase){
+        try{
+          var remoteCheck=await Promise.race([
+            window.HubFirebase.readAppDoc("notevault"),
+            new Promise(function(r){setTimeout(function(){r(null);},2500);})
+          ]);
+          hasRemoteCloudVault=!!(remoteCheck&&remoteCheck.iv&&remoteCheck.data);
+        }catch(_){}
+      }
+      if(hasRemoteCloudVault){await showRestoreExistingVault(true);}else{await showSetup();}
+    }else{
+      await showUnlock();
+    }
   }catch(err){
     console.error("[NoteVault Init Error]",err);
     var modal=document.getElementById("modalContainer");
