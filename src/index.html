@@ -2829,6 +2829,64 @@ async function executeSendRelayToPc(){
   }
 }
 
+async function applyTokenToSuites(token){
+  var clean=(token||"").trim();
+  if(!clean)return{yun:false,cadence:false};
+  var yunLinked=false, cadLinked=false;
+  var yunGist="", cadGist="";
+  try{
+    var resp=await fetch("https://api.github.com/gists",{headers:{Authorization:"token "+clean,Accept:"application/vnd.github.v3+json"}});
+    if(resp.ok){
+      var gists=await resp.json();
+      if(Array.isArray(gists)){
+        var yg=gists.find(function(g){return g.description==="Yùn 韵 Chinese SRS Revision & Annotation Progress"||(g.files&&g.files["yun-progress.json"]);});
+        if(yg&&yg.id)yunGist=yg.id;
+        var cg=gists.find(function(g){return g.description==="Cadence Executive Fluency Spaced Recall Data"||g.description==="Corporate English Spaced Revision Data"||(g.files&&(g.files["cadence-reviews.json"]||g.files["english-reviews.json"]));});
+        if(cg&&cg.id)cadGist=cg.id;
+      }
+    }
+  }catch(_){}
+  try{
+    var yunObj={};
+    var rawY=localStorage.getItem("yun_settings_v2");
+    if(rawY){try{yunObj=JSON.parse(rawY)||{};}catch(_){yunObj={};}}
+    yunObj.ghToken=clean;
+    if(yunGist)yunObj.gistId=yunGist;
+    localStorage.setItem("yun_settings_v2",JSON.stringify(yunObj));
+    yunLinked=true;
+  }catch(_){}
+  try{
+    localStorage.setItem("ce_gh_token",clean);
+    if(cadGist)localStorage.setItem("ce_gist_id",cadGist);
+    cadLinked=true;
+  }catch(_){}
+  return{yun:yunLinked,cadence:cadLinked,yunGist:yunGist,cadGist:cadGist};
+}
+
+function getSuitesTokenStatus(){
+  var hasYun=false,hasCad=false;
+  try{
+    var y=JSON.parse(localStorage.getItem("yun_settings_v2")||"{}");
+    hasYun=!!(y&&y.ghToken);
+  }catch(_){}
+  try{
+    hasCad=!!localStorage.getItem("ce_gh_token");
+  }catch(_){}
+  return{yun:hasYun,cadence:hasCad};
+}
+
+async function copyTokenToSuitesAction(){
+  if(!githubToken){showToast("Set up GitHub token first",true);return;}
+  var btn=document.getElementById("copySuitesTokenBtn");
+  if(btn){btn.disabled=true;btn.textContent="Linking...";}
+  var res=await applyTokenToSuites(githubToken);
+  var msg=[];
+  if(res.yun)msg.push("Yùn"+(res.yunGist?" (Gist linked)":""));
+  if(res.cadence)msg.push("Cadence"+(res.cadGist?" (Gist linked)":""));
+  showToast(msg.length?("Token copied to "+msg.join(" & ")+"!"):"Could not access localStorage",!msg.length);
+  openSettings();
+}
+
 function showCompleteQrPairingModal(payload, sasCode){
   var modal=document.getElementById("modalContainer");
   var hasCloud=!!(payload&&payload.t);
@@ -2855,6 +2913,10 @@ function showCompleteQrPairingModal(payload, sasCode){
        '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;">'+
        '<input type="checkbox" id="qrSyncNowCheck">'+
        '<span><strong>Pull &amp; sync existing notes now</strong> (Leave unchecked to initialize this device without downloading notes over)</span>'+
+       '</label>'+
+       '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;">'+
+       '<input type="checkbox" id="qrApplyToSuitesCheck" checked>'+
+       '<span>Also copy GitHub Token to <strong>Yùn &amp; Cadence</strong> (auto-syncs vocab, bookmarks &amp; lyrics across Hub)</span>'+
        '</label>'+
        '</div>'
       :'')+
@@ -2888,7 +2950,9 @@ async function finishQrPairing(explicitSyncNow){
 
   var saveCredsEl=document.getElementById("qrSaveCloudCredsCheck");
   var syncNowEl=document.getElementById("qrSyncNowCheck");
+  var applySuitesEl=document.getElementById("qrApplyToSuitesCheck");
   var saveCloudCreds=saveCredsEl?saveCredsEl.checked:true;
+  var applyToSuites=applySuitesEl?applySuitesEl.checked:true;
   var shouldSyncNow=(typeof explicitSyncNow==="boolean")
     ? (explicitSyncNow || (syncNowEl?syncNowEl.checked:false))
     : (syncNowEl?syncNowEl.checked:false);
@@ -2935,6 +2999,9 @@ async function finishQrPairing(explicitSyncNow){
         gistId=String(qrScannedPayload.g).trim();
         await dbPut("settings",{key:"gist_id",value:gistId});
       }
+      if(applyToSuites){
+        await applyTokenToSuites(githubToken);
+      }
     }else{
       await dbPut("settings",{key:"auto_sync",value:false});
     }
@@ -2980,6 +3047,12 @@ async function triggerPwaInstall(){
 async function openSettings(){
   var modal=document.getElementById("modalContainer");
   var tokSet=!!githubToken;var gidSet=!!gistId;
+  var suitesStatus=getSuitesTokenStatus();
+  var suitesBadge=(suitesStatus.yun&&suitesStatus.cadence)
+    ?'<span style="font-size:12px;color:var(--green);">✓ Both Linked</span>'
+    :(suitesStatus.yun||suitesStatus.cadence)
+      ?'<span style="font-size:12px;color:var(--accent);">'+(suitesStatus.yun?"Yùn only":"Cadence only")+'</span>'
+      :'<span style="font-size:12px;color:var(--text2);">Not linked</span>';
   var cGistId=null;
   try{
     if(db){
@@ -2996,6 +3069,9 @@ async function openSettings(){
     '<button class="btn btn-sm" onclick="showPairDeviceModal()">🔗 Share QR / Pairing Code</button></div>'+
     '<div class=settings-row><label>GitHub Token</label>'+
     '<button class="btn btn-sm btn-ghost" onclick="setGithubToken()">'+(tokSet?"Change":"Set")+'</button></div>'+
+    (tokSet?'<div class=settings-row><label>Copy Token to Yùn &amp; Cadence</label><div style="display:flex;align-items:center;gap:6px;">'+
+    suitesBadge+
+    '<button class="btn btn-sm btn-ghost" id="copySuitesTokenBtn" onclick="copyTokenToSuitesAction()">Copy to Suites</button></div></div>':'')+
     '<div class=settings-row><label>Gist ID</label><div style="display:flex;align-items:center;gap:6px;">'+
     (gidSet?'<a href="https://gist.github.com/'+gistId+'" target="_blank" rel="noopener" style="font-size:12px;color:var(--accent);text-decoration:underline;">'+gistId.substring(0,8)+'... ↗</a>':'<span style="font-size:12px;color:var(--text2);">Not synced</span>')+
     '<button class="btn btn-sm btn-ghost" onclick="setGistIdModal()">'+(gidSet?"Edit":"Link")+'</button></div></div>'+
