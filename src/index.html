@@ -1602,6 +1602,10 @@ async function resetVaultAndStartSetup(){
           await dbClear("folders").catch(function(){});
           await dbClear("settings").catch(function(){});
         }
+        var activeUid=safeStorage.getItem("hub_active_uid");
+        if(activeUid&&typeof window!=="undefined"&&window.HubFirebase&&window.HubFirebase.deleteNoteVaultProfileArchive){
+          await window.HubFirebase.deleteNoteVaultProfileArchive(activeUid);
+        }
       }catch(_){}
       decryptedNotesCache.clear();
       clearEditor();

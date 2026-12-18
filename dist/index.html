@@ -12800,6 +12800,50 @@ function findAlignmentPattern(matrix, alignmentPatternQuads, topRight, topLeft, 
     }
   }
 
+  async function healActiveNoteVaultIfEmpty(uid) {
+    if (!uid || typeof indexedDB === "undefined") return false;
+    try {
+      if (await hasExistingNoteVaultData()) return false;
+      const profileDb = await openProfileBackupIdb();
+      try {
+        const snap = await idbGetOne(profileDb, "vaults", uid);
+        if (!snap) return false;
+        const hasData = (Array.isArray(snap.notes) && snap.notes.length > 0) ||
+          (Array.isArray(snap.settings) && snap.settings.some(s => s && (s.key === "recovery_key_encrypted" || s.key === "passphrase_salt")));
+        if (!hasData) return false;
+        const nvDb = await openNoteVaultDbSafe();
+        try {
+          await idbReplaceStores(nvDb, snap);
+        } finally {
+          nvDb.close();
+        }
+        return true;
+      } finally {
+        profileDb.close();
+      }
+    } catch (err) {
+      console.warn("[HubFirebase] NoteVault auto-heal warning:", err && err.message);
+      return false;
+    }
+  }
+
+  async function deleteNoteVaultProfileArchive(uid) {
+    if (!uid || typeof indexedDB === "undefined") return;
+    try {
+      const profileDb = await openProfileBackupIdb();
+      try {
+        await new Promise((resolve) => {
+          const tx = profileDb.transaction("vaults", "readwrite");
+          tx.objectStore("vaults").delete(uid);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        });
+      } finally {
+        profileDb.close();
+      }
+    } catch (_) {}
+  }
+
   async function hasAnyLocalProfileData() {
     if (hasNonEmptyLocalStorageUserData()) return true;
     return await hasExistingNoteVaultData();
@@ -12833,13 +12877,10 @@ function findAlignmentPattern(matrix, alignmentPatternQuads, topRight, topLeft, 
     if (!user) {
       needsMigrationFlag = false;
       migrationPromptPending = false;
+      // Do NOT wipe prevUid when Firebase Auth is transiently null/offline/unloaded;
+      // only explicit signOut() or switching to a different uid swaps profiles.
       if (prevUid) {
-        snapshotUserLocalStorage(prevUid);
-        clearActiveUserLocalStorage();
-        await swapNoteVaultProfile(prevUid, LEGACY_UID);
-        restoreUserLocalStorage(LEGACY_UID);
-        localStorage.removeItem(ACTIVE_UID_KEY);
-        return { profileSwitched: true, needsMigration: false };
+        await healActiveNoteVaultIfEmpty(prevUid);
       }
       return { profileSwitched: false, needsMigration: false };
     }
@@ -12847,6 +12888,7 @@ function findAlignmentPattern(matrix, alignmentPatternQuads, topRight, topLeft, 
     const nextUid = user.uid;
     if (prevUid === nextUid) {
       needsMigrationFlag = false;
+      await healActiveNoteVaultIfEmpty(nextUid);
       return { profileSwitched: false, needsMigration: false };
     }
 
@@ -12879,7 +12921,9 @@ function findAlignmentPattern(matrix, alignmentPatternQuads, topRight, topLeft, 
     if (initPromise) return initPromise;
 
     initPromise = (async () => {
+      const localActiveUid = typeof localStorage !== "undefined" ? localStorage.getItem(ACTIVE_UID_KEY) : null;
       if (!isHttpOrigin()) {
+        if (localActiveUid) await healActiveNoteVaultIfEmpty(localActiveUid);
         return { enabled: false, reason: "offline-protocol", user: null, uid: null, needsMigration: false };
       }
 
@@ -12897,10 +12941,6 @@ function findAlignmentPattern(matrix, alignmentPatternQuads, topRight, topLeft, 
         fbApp = existingApps.length ? existingApps[0] : appMod.initializeApp(FIREBASE_CONFIG);
         fbAuth = authMod.getAuth(fbApp);
         fbDb = fsMod.getFirestore(fbApp);
-
-        try {
-          await authMod.setPersistence(fbAuth, authMod.browserLocalPersistence);
-        } catch (_) {}
 
         try {
           await authMod.getRedirectResult(fbAuth);
@@ -12942,6 +12982,7 @@ function findAlignmentPattern(matrix, alignmentPatternQuads, topRight, topLeft, 
           profileSwitched: rec.profileSwitched
         };
       } catch (err) {
+        if (localActiveUid) await healActiveNoteVaultIfEmpty(localActiveUid);
         console.warn("[HubFirebase] Unavailable (offline or blocked):", err && err.message);
         return { enabled: false, reason: err && err.message ? err.message : "load-failed", user: null, uid: null, needsMigration: false };
       }
@@ -13121,6 +13162,7 @@ function findAlignmentPattern(matrix, alignmentPatternQuads, topRight, topLeft, 
     getRawUser: () => toPublicUser(currentUser),
     needsMigration: () => migrationPromptPending,
     resolveLegacyMigration,
+    deleteNoteVaultProfileArchive,
     readAppDoc,
     writeAppDoc,
     signInWithGoogle,
@@ -14725,6 +14767,10 @@ async function resetVaultAndStartSetup(){
           await dbClear("notes").catch(function(){});
           await dbClear("folders").catch(function(){});
           await dbClear("settings").catch(function(){});
+        }
+        var activeUid=safeStorage.getItem("hub_active_uid");
+        if(activeUid&&typeof window!=="undefined"&&window.HubFirebase&&window.HubFirebase.deleteNoteVaultProfileArchive){
+          await window.HubFirebase.deleteNoteVaultProfileArchive(activeUid);
         }
       }catch(_){}
       decryptedNotesCache.clear();
