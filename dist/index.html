@@ -13524,7 +13524,10 @@ body {
 .content-area { flex: 1; display: flex; min-height: 0; min-width: 0; position: relative; overflow: hidden; }
 .editor-pane { width: 50%; min-width: 140px; max-width: calc(100% - 140px); min-height: 0; display: flex; flex-direction: column; flex-shrink: 0; overflow: hidden; }
 .preview-pane { flex: 1; min-width: 140px; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.pane-header { padding: 6px 14px; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--text2); border-bottom: 1px solid var(--border); background: var(--surface); display: flex; justify-content: space-between; align-items: center; min-height: 30px; flex-shrink: 0; }
+.pane-header { padding: 6px 14px; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--text2); border-bottom: 1px solid var(--border); background: var(--surface); display: flex; justify-content: space-between; align-items: center; min-height: 30px; flex-shrink: 0; gap: 8px; }
+.pane-header-right { display: inline-flex; align-items: center; gap: 8px; }
+.pane-copy-btn { background: transparent; border: 1px solid var(--border); color: var(--text2); border-radius: 6px; padding: 2px 8px; font-size: 11px; font-weight: 600; text-transform: none; letter-spacing: 0; cursor: pointer; line-height: 1.4; transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease; }
+.pane-copy-btn:hover { background: var(--surface2); color: var(--text); border-color: var(--accent); }
 .editor-pane textarea { flex: 1; min-height: 0; background: var(--bg); color: var(--text); border: none; padding: 16px; padding-bottom: calc(160px + env(safe-area-inset-bottom, 0px)); font-family: 'Cascadia Code','Fira Code','JetBrains Mono','Consolas',monospace; font-size: 14px; line-height: 1.65; resize: none; outline: none; tab-size: 2; overflow-y: auto; -webkit-overflow-scrolling: touch; box-sizing: border-box; }
 .preview-content { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 16px; padding-bottom: calc(160px + env(safe-area-inset-bottom, 0px)); line-height: 1.7; box-sizing: border-box; }
 .preview-content h1,.preview-content h2,.preview-content h3 { color: var(--accent); margin: 16px 0 8px; }
@@ -13683,6 +13686,7 @@ body {
       <button class="mobile-tab-btn" id="tabPreviewBtn" onclick="setMobileView('preview')">&#128065; Preview</button>
       <button class="mobile-tab-btn active" id="tabSplitBtn" onclick="setMobileView('split')">&#9707; Split</button>
     </div>
+    <button class="btn btn-sm btn-ghost" id="copyToolbarBtn" onclick="copyActiveTabContent(this)" title="Copy current note content (Editor or Preview)">&#128203; Copy</button>
     <button class="btn btn-sm btn-ghost" id="syncScrollBtn" onclick="toggleSyncScroll()" title="Toggle Synchronized Scrolling between Editor and Preview">&#128279; Sync Scroll</button>
     <button class="btn btn-sm btn-ghost" id="syncBtn" onclick="manualSync()" title="Sync to Gist">&#8645; Sync</button>
     <button class="btn btn-sm btn-ghost" id="exportBtn" onclick="exportVault()" title="Export">&#8615; Export</button>
@@ -13697,12 +13701,12 @@ body {
   </div>
   <div class="content-area">
     <div class="editor-pane" id="editorPane">
-      <div class="pane-header"><span>Editor</span><span id="charCount">0 chars</span></div>
+      <div class="pane-header"><span>Editor</span><span class="pane-header-right"><span id="charCount">0 chars</span><button type="button" class="pane-copy-btn" id="copyEditorBtn" onclick="copyEditorContent(this)" title="Copy raw editor text">📋 Copy</button></span></div>
       <textarea id="editor" placeholder="Write or paste your content here...&#10;&#10;Supports: Markdown, JSON, XML, plain text" oninput="onEditorInput()"></textarea>
     </div>
     <div class="gutter-resizer gutter-content" id="contentResizer" title="Drag to resize editor &amp; preview (double-click to reset)"></div>
     <div class="preview-pane" id="previewPane">
-      <div class="pane-header">Preview</div>
+      <div class="pane-header"><span>Preview</span><span class="pane-header-right"><button type="button" class="pane-copy-btn" id="copyPreviewBtn" onclick="copyPreviewContent(this)" title="Copy rendered preview content (rich HTML + plain text)">📋 Copy</button></span></div>
       <div class="preview-content" id="preview">
         <div class="empty-state">
           <div class="empty-state-icon">&#128221;</div>
@@ -16999,11 +17003,91 @@ function importVault(){var input=document.createElement("input");input.type="fil
     }catch(e){showToast("Invalid file: "+e.message,true);}};
   input.click();}
 
+// === COPY CONTENT HELPERS ===
+function flashCopyBtn(btn){
+  if(!btn)return;
+  var prev=btn.innerHTML;
+  btn.textContent="✓ Copied";
+  setTimeout(function(){btn.innerHTML=prev;},1500);
+}
+
+async function copyTextFallback(text){
+  if(navigator.clipboard&&typeof navigator.clipboard.writeText==="function"){
+    try{await navigator.clipboard.writeText(text);return true;}catch(_){}
+  }
+  try{
+    var ta=document.createElement("textarea");
+    ta.value=text;
+    ta.style.position="fixed";
+    ta.style.opacity="0";
+    ta.style.left="-9999px";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    var ok=document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  }catch(_){return false;}
+}
+
+async function copyEditorContent(btn){
+  var ed=document.getElementById("editor");
+  var txt=ed?ed.value:"";
+  if(!txt){showToast("Nothing to copy",true);return false;}
+  var ok=await copyTextFallback(txt);
+  if(ok){flashCopyBtn(btn);showToast("Copied editor text ("+txt.length+" chars)");}
+  else{showToast("Copy failed — select manually",true);}
+  return ok;
+}
+
+async function copyPreviewContent(btn){
+  var pv=document.getElementById("preview");
+  if(!pv||pv.querySelector(".empty-state")){showToast("Nothing to copy",true);return false;}
+  var plain=pv.innerText||pv.textContent||"";
+  if(!plain.trim()){showToast("Nothing to copy",true);return false;}
+  var copied=false;
+  if(typeof ClipboardItem!=="undefined"&&navigator.clipboard&&typeof navigator.clipboard.write==="function"){
+    try{
+      var item=new ClipboardItem({
+        "text/plain":new Blob([plain],{type:"text/plain"}),
+        "text/html":new Blob([pv.innerHTML],{type:"text/html"})
+      });
+      await navigator.clipboard.write([item]);
+      copied=true;
+    }catch(_){}
+  }
+  if(!copied)copied=await copyTextFallback(plain);
+  if(copied){flashCopyBtn(btn);showToast("Copied preview ("+plain.length+" chars)");}
+  else{showToast("Copy failed — select manually",true);}
+  return copied;
+}
+
+function copyActiveTabContent(btn){
+  if(typeof mobileViewMode!=="undefined"&&mobileViewMode==="preview")return copyPreviewContent(btn);
+  return copyEditorContent(btn);
+}
+
 // === KEYBOARD SHORTCUTS ===
 document.addEventListener("keydown",function(e){if(isLocked)return;
   var key=(e.key||"").toLowerCase();
   if((e.ctrlKey||e.metaKey)&&key==="s"&&!e.shiftKey){e.preventDefault();if(currentNoteId)saveCurrentNote();}
   if((e.ctrlKey||e.metaKey)&&key==="n"&&!e.shiftKey){e.preventDefault();createNote();}
+  if((e.ctrlKey||e.metaKey)&&key==="a"&&!e.shiftKey){
+    var tag=document.activeElement?document.activeElement.tagName:"";
+    var isEditable=tag==="INPUT"||tag==="TEXTAREA"||tag==="SELECT"||(document.activeElement&&document.activeElement.isContentEditable);
+    if(!isEditable){
+      var modalOpen=document.getElementById("modalContainer")&&document.getElementById("modalContainer").innerHTML.trim()!=="";
+      var pv=document.getElementById("preview");
+      if(!modalOpen&&pv&&!pv.querySelector(".empty-state")){
+        e.preventDefault();
+        var range=document.createRange();
+        range.selectNodeContents(pv);
+        var sel=window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    }
+  }
   if((e.ctrlKey||e.metaKey)&&e.shiftKey&&key==="f"){e.preventDefault();createRootFolder();}
   if((e.ctrlKey||e.metaKey)&&key==="k"&&!e.shiftKey){e.preventDefault();var s=document.getElementById("searchInput");if(s){s.focus();s.select();}}
 });
