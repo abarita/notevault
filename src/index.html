@@ -1289,6 +1289,7 @@ async function showSetup(){var modal=document.getElementById("modalContainer");
     '<h2 style="margin:0;font-size:19px;font-weight:700;">Set up NoteVault</h2>'+
     '</div>'+
     '<p style="margin-bottom:14px;color:var(--text2);font-size:13.5px;line-height:1.45;">Create a passphrase to encrypt your notes, or restore an existing vault from another device.</p>'+
+    ((location.protocol!=="file:"&&!hasFirebaseUser())?'<div style="margin-bottom:12px;padding:8px 11px;border-radius:8px;background:rgba(56,189,248,0.1);border:1px solid rgba(56,189,248,0.28);font-size:12.5px;color:#7dd3fc;">Already have a NoteVault? <a href="index.html" style="color:#bae6fd;font-weight:600;text-decoration:underline;">Sign in on Hub</a> to load your profile &amp; cloud vault.</div>':'')+
     '<div style="position:relative;margin-bottom:10px;">'+
     '<input type=password id=setupPassphrase placeholder="Enter passphrase (min 8 chars)" autocomplete="new-password" style="padding-right:38px;margin-bottom:0;" onkeydown="if(event.key===\'Enter\')document.getElementById(\'setupPassphraseConfirm\').focus()">'+
     '<button type="button" class="btn-icon" onclick="togglePassVisibility(\'setupPassphrase\',this)" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);min-height:28px;min-width:28px;padding:0;color:var(--text3);" title="Show/Hide passphrase" tabindex="-1">👁</button>'+
@@ -3748,8 +3749,14 @@ async function init(){
       try{
         await Promise.race([
           window.HubFirebase.init(),
-          new Promise(function(r){setTimeout(r,3500);})
+          new Promise(function(r){setTimeout(r,8000);})
         ]);
+      }catch(_){}
+      try{
+        var activeUidPre=safeStorage.getItem("hub_active_uid");
+        if(activeUidPre&&typeof window.HubFirebase.healActiveNoteVaultIfEmpty==="function"){
+          await window.HubFirebase.healActiveNoteVaultIfEmpty(activeUidPre);
+        }
       }catch(_){}
       window.addEventListener("hub-auth-changed",function(e){
         var detail=(e&&e.detail)||{};
@@ -3779,12 +3786,22 @@ async function init(){
     if(location.protocol!=="file:"){if("serviceWorker"in navigator){try{await navigator.serviceWorker.register("sw.js");}catch(e){}}}
     var setup=await isSetup();
     if(!setup){
+      // Last-chance local archive heal in case NoteVaultDB was cleared/evicted or swapped mid-load
+      try{
+        var activeUidHeal=safeStorage.getItem("hub_active_uid");
+        if(activeUidHeal&&typeof window!=="undefined"&&window.HubFirebase&&typeof window.HubFirebase.healActiveNoteVaultIfEmpty==="function"){
+          var healed=await window.HubFirebase.healActiveNoteVaultIfEmpty(activeUidHeal);
+          if(healed)setup=await isSetup();
+        }
+      }catch(_){}
+    }
+    if(!setup){
       var hasRemoteCloudVault=false;
       if(hasFirebaseUser()&&typeof window!=="undefined"&&window.HubFirebase){
         try{
           var remoteCheck=await Promise.race([
             window.HubFirebase.readAppDoc("notevault"),
-            new Promise(function(r){setTimeout(function(){r(null);},2500);})
+            new Promise(function(r){setTimeout(function(){r(null);},6000);})
           ]);
           hasRemoteCloudVault=!!(remoteCheck&&remoteCheck.iv&&remoteCheck.data);
         }catch(_){}
