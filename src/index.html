@@ -2589,6 +2589,10 @@ async function startReversePairingSession(){
         if(navigator.vibrate){try{navigator.vibrate(100);}catch(_){}}
         qrScannedPayload=res.payload;
         qrScannedSas=res.sasCode;
+        // Clear Firestore relay mailbox after successful decrypt so the envelope doesn't linger
+        if(hasFirebaseUser()&&typeof window!=="undefined"&&window.HubFirebase){
+          try{window.HubFirebase.writeAppDoc("notevault_pair",{cleared:true,ch:session.roomId,at:Date.now()});}catch(_){}
+        }
         showCompleteQrPairingModal(res.payload,res.sasCode);
       }catch(decErr){
         console.warn("[NoteVault Relay Decrypt]",decErr);
@@ -2629,6 +2633,16 @@ async function startReversePairingSession(){
           }
         }
       }catch(_){}
+      // Fallback: check Firebase E2EE pairing mailbox when signed in (bypasses ntfy blocks/429s)
+      if(hasFirebaseUser()&&typeof window!=="undefined"&&window.HubFirebase){
+        try{
+          var fbEnv=await window.HubFirebase.readAppDoc("notevault_pair");
+          if(fbEnv&&!fbEnv.cleared&&fbEnv.ch===session.roomId&&fbEnv.envelope){
+            await handleEnvelopeStr(JSON.stringify(fbEnv.envelope));
+            return;
+          }
+        }catch(_){}
+      }
     };
     reversePairPollTimer=setInterval(pollOnce,2200);
 
@@ -2901,6 +2915,51 @@ async function showConfirmSendRelayModal(pcQrData){
     '</div></div></div>';
 }
 
+async function postToNtfyWithRetry(roomId, bodyStr, maxAttempts){
+  var attempts=maxAttempts||3;
+  var lastErr=null;
+  for(var i=1;i<=attempts;i++){
+    var ctrl=(typeof AbortController!=="undefined")?new AbortController():null;
+    var timer=ctrl?setTimeout(function(){ctrl.abort();},10000):null;
+    try{
+      var opts={method:"POST",headers:{"Content-Type":"text/plain"},body:bodyStr};
+      if(ctrl)opts.signal=ctrl.signal;
+      var resp=await fetch(NTFY_RELAY_BASE+"/"+roomId,opts);
+      if(timer)clearTimeout(timer);
+      if(resp.ok)return true;
+      lastErr=new Error("Relay returned HTTP "+resp.status+(resp.status===429?" (rate-limited)":""));
+    }catch(err){
+      if(timer)clearTimeout(timer);
+      lastErr=(err&&err.name==="AbortError")?new Error("Relay timed out (10s)"):err;
+    }
+    if(i<attempts){
+      await new Promise(function(r){setTimeout(r,800*i);});
+    }
+  }
+  throw lastErr||new Error("Relay send failed");
+}
+
+async function copyFallbackPairingCode(){
+  if(!reverseRelayConfirmTarget)return;
+  var payload={
+    nv:1,
+    w:reverseRelayConfirmTarget.words,
+    s:reverseRelayConfirmTarget.salt
+  };
+  var includeCloudEl=document.getElementById("relayIncludeCloudCheck");
+  if(includeCloudEl&&includeCloudEl.checked&&githubToken){
+    payload.t=githubToken;
+    payload.g=gistId||"";
+  }
+  var code=encodePairingCode(payload);
+  try{
+    await navigator.clipboard.writeText(code);
+    showToast("Pairing code copied! Paste it into PC's Pair modal.");
+  }catch(_){
+    prompt("Copy this pairing code and paste it on your PC:", code);
+  }
+}
+
 async function executeSendRelayToPc(){
   if(!reverseRelayConfirmTarget)return;
   var btn=document.getElementById("confirmSendRelayBtn");
@@ -2910,6 +2969,7 @@ async function executeSendRelayToPc(){
   if(btn)btn.disabled=true;
   if(statusEl){
     statusEl.style.display="block";
+    statusEl.style.color="var(--accent)";
     statusEl.textContent="🔐 Encrypting and sending to PC...";
   }
   try{
@@ -2927,16 +2987,40 @@ async function executeSendRelayToPc(){
       reverseRelayConfirmTarget.ch,
       payload
     );
-    var resp=await fetch(NTFY_RELAY_BASE+"/"+reverseRelayConfirmTarget.ch,{
-      method:"POST",
-      body:JSON.stringify(sealed.envelope)
-    });
-    if(!resp.ok)throw new Error("Relay returned HTTP "+resp.status);
+    var ntfyOk=false, fbOk=false;
+    var ntfyErr=null, fbErr=null;
+    // Try primary ntfy.sh relay (with retries + timeout) and Firebase E2EE mailbox in parallel
+    var tasks=[
+      postToNtfyWithRetry(reverseRelayConfirmTarget.ch,JSON.stringify(sealed.envelope),3)
+        .then(function(){ntfyOk=true;})
+        .catch(function(e){ntfyErr=e;})
+    ];
+    if(hasFirebaseUser()&&typeof window!=="undefined"&&window.HubFirebase){
+      tasks.push(
+        window.HubFirebase.writeAppDoc("notevault_pair",{
+          v:2,
+          ch:reverseRelayConfirmTarget.ch,
+          envelope:sealed.envelope,
+          createdAt:Date.now()
+        }).then(function(r){
+          if(r&&r.ok)fbOk=true;
+          else fbErr=new Error((r&&r.reason)||"Firestore write rejected");
+        }).catch(function(e){fbErr=e;})
+      );
+    }
+    await Promise.all(tasks);
+    if(!ntfyOk&&!fbOk){
+      var msg=(ntfyErr&&ntfyErr.message)||"Unknown relay error";
+      if(fbErr)msg+=" | Cloud fallback: "+((fbErr&&fbErr.message)||"failed");
+      throw new Error(msg);
+    }
     reverseRelayConfirmTarget=null;
+    var viaLabel=(ntfyOk&&fbOk)?"Relay + Hub Cloud":(fbOk?"Hub Cloud E2EE fallback":"Relay");
     var modal=document.getElementById("modalContainer");
     modal.innerHTML='<div class="modal-overlay">'+
       '<div class="modal" style="max-width:440px;text-align:center;">'+
       '<h2>✅ Encrypted Keys Sent!</h2>'+
+      '<p style="font-size:12px;color:var(--green);margin-bottom:8px;">Delivered via '+escapeHtml(viaLabel)+'</p>'+
       '<p style="font-size:13px;color:var(--text2);margin-bottom:12px;">'+
       'Check your PC screen and confirm both devices show the same verification code:'+
       '</p>'+
@@ -2948,7 +3032,8 @@ async function executeSendRelayToPc(){
     if(btn)btn.disabled=false;
     if(statusEl){
       statusEl.style.color="var(--danger)";
-      statusEl.textContent="Send failed: "+err.message;
+      statusEl.innerHTML='Send failed: '+escapeHtml(err.message)+
+        '<div style="margin-top:8px;"><button type="button" class="btn btn-ghost" style="font-size:12px;padding:5px 10px;" onclick="copyFallbackPairingCode()">📋 Copy Pairing Code (nv1) Instead</button></div>';
     }
   }
 }
